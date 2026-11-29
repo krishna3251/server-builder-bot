@@ -196,22 +196,36 @@ class AnalyticsCog(commands.Cog, name="Analytics"):
 
         from datetime import timedelta
         today = datetime.now(timezone.utc).date()
-        lines: list[str] = []
-        for i in range(6, -1, -1):
-            d = (today - timedelta(days=i)).strftime("%Y-%m-%d")
-            j = joins.get(d, 0)
-            l = leaves.get(d, 0)
-            lines.append(f"`{d[5:]}` \U0001f4e5 **{j}** joined | \U0001f4e4 **{l}** left")
+        first_day = today - timedelta(days=6)
+        if first_day.month == today.month:
+            date_range = f"{first_day.day}–{today.day} {today:%B}"
+        elif first_day.year == today.year:
+            date_range = f"{first_day.day} {first_day:%B} – {today.day} {today:%B}"
+        else:
+            date_range = f"{first_day.day} {first_day:%B %Y} – {today.day} {today:%B %Y}"
 
-        total_joins = sum(joins.get((today - timedelta(days=i)).strftime("%Y-%m-%d"), 0) for i in range(7))
-        total_leaves = sum(leaves.get((today - timedelta(days=i)).strftime("%Y-%m-%d"), 0) for i in range(7))
+        lines: list[str] = []
+        total_joins = total_leaves = 0
+        for offset in range(7):
+            day = first_day + timedelta(days=offset)
+            key = day.isoformat()
+            joined = joins.get(key, 0)
+            left = leaves.get(key, 0)
+            total_joins += joined
+            total_leaves += left
+            lines.append(f"{day:%b} {day.day} · {joined:,} joined, {left:,} left")
+
+        net_change = total_joins - total_leaves
+        net_label = f"{net_change:+,}".replace("-", "−") if net_change else "0"
+        member_label = "member" if abs(net_change) == 1 else "members"
         em = info_embed(
-            "📊 Member activity",
-            "Join and leave totals for the last seven days.\n\n" + ("\n".join(lines) or "No data yet."),
+            "Weekly Member Activity",
+            f"*{date_range} · UTC*\n\n"
+            f"**{net_label} {member_label} this week**\n"
+            f"{total_joins:,} joined · {total_leaves:,} left\n\n"
+            "**Daily breakdown**\n" + "\n".join(lines),
         )
-        em.add_field(name="Joined", value=f"**+{total_joins:,}**", inline=True)
-        em.add_field(name="Left", value=f"**−{total_leaves:,}**", inline=True)
-        em.add_field(name="Net change", value=f"**{total_joins - total_leaves:+,}**", inline=True)
+        em.colour = discord.Colour(0x64748B)
         await respond(interaction, embed=em)
 
     @analytics_group.command(name="commands", description="Most used commands.")
