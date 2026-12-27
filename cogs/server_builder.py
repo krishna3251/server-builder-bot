@@ -8,6 +8,7 @@ from utils.interactions import acknowledged, respond, defer_response
 
 import json
 from services.layout_sync import Approval, builder_settings, project
+from services.structural_history import deletion_list
 import logging
 
 import discord
@@ -428,6 +429,7 @@ class CustomBuildConfirmView(SafeView):
                 self.summary = f"Blocked — {error}"[:800]
                 self.confirm.disabled = True
         self.started = False
+        self.approved_deletions = None
         self.section = "overview"
         self.detail_page = 0
         self.add_item(PlanSectionSelect())
@@ -437,7 +439,7 @@ class CustomBuildConfirmView(SafeView):
         if clean_existing:
             for child in self.children:
                 if isinstance(child, discord.ui.Button) and child.custom_id == "server_builder_confirm":
-                    child.label = "Delete & build"
+                    child.label = "Review deletions"
                     child.style = discord.ButtonStyle.danger
 
     @property
@@ -517,6 +519,11 @@ class CustomBuildConfirmView(SafeView):
         row=1,
     )
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await self.confirm_callback(interaction, button)
+
+    async def confirm_callback(self, interaction, button):
+        if self.clean_existing and self.approved_deletions is not None and button is not self.final_button:
+            return await respond(interaction, "Review the deletion list first.", ephemeral=True)
         if self.started or self.is_finished():
             return await respond(interaction, "This build has already started.", ephemeral=True)
         if not self._may_confirm(interaction):
@@ -528,6 +535,26 @@ class CustomBuildConfirmView(SafeView):
             preflight_build(interaction.guild, self.schema, clean_existing=self.clean_existing, delta=delta)
         except ValueError as exc:
             return await respond(interaction, embed=error_embed("Build needs attention", str(exc)), ephemeral=True)
+        if self.clean_existing and self.approved_deletions is None:
+            import io
+            targets = deletion_list(interaction.guild, self.command_channel_id)
+            self.approved_deletions = targets
+            self.remove_item(self.confirm)
+            confirm_delete = discord.ui.Button(label="Permanently delete & build", style=discord.ButtonStyle.danger, row=1)
+            async def final_click(current):
+                await self.confirm_callback(current, confirm_delete)
+
+            self.final_button = confirm_delete
+            confirm_delete.callback = final_click
+            self.add_item(confirm_delete)
+            for child in self.children:
+                child.disabled = child not in (confirm_delete, self.cancel)
+            content = json.dumps(targets, indent=2, ensure_ascii=False).encode()
+            await interaction.response.edit_message(
+                embed=warning_embed("Final cleanup review", f"Inspect all {len(targets)} targets in deletions.json. "
+                                    "Messages and original IDs cannot be restored. Cancel to keep everything."),
+                attachments=[discord.File(io.BytesIO(content), filename="deletions.json")], view=self)
+            return
         self.started = True
         self.stop()
         for child in self.children:
@@ -543,6 +570,7 @@ class CustomBuildConfirmView(SafeView):
             safe_channel_id=self.command_channel_id,
             build_label=self.build_label,
             approval=self.approval, authorize=lambda: self._may_confirm(interaction),
+            approved_deletions=self.approved_deletions,
         )
         self.stop()
 
@@ -1294,7 +1322,7 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
         *,
         clean_existing: bool,
         safe_channel_id: int,
-        approval: Approval, authorize,
+        approval: Approval, authorize, approved_deletions,
         build_label: str = "Server build",
         progress_msg: discord.Message | None = None,
     ) -> None:
@@ -1328,7 +1356,7 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
                 created_channel_ids=created_channel_ids,
                 clean_existing=clean_existing, safe_channel_id=safe_channel_id,
                 settings=builder_settings(self.bot), approval=approval, authorize=authorize,
-                actor_id=interaction.user.id,
+                actor_id=interaction.user.id, approved_deletions=approved_deletions,
                 quarantine=journal if isinstance(journal, QuarantineService) else None,
             )
             structure_built = True
@@ -1390,7 +1418,7 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
             await progress_msg.edit(
                 embed=error_embed(
                     "Build failed",
-                    ("The server structure was created, but finalization failed.\n" if structure_built else "Resource creation failed; rollback was attempted where possible. Cleanup deletions cannot be restored.\n")
+                    ("The server structure was created, but finalization failed.\n" if structure_built else "Inspect /server_history reconcile before retrying. Cleanup deletions cannot be restored.\n")
                     + f"Reference: `{report_error(exc, context=build_label)}`. Check /diagnostics and the bot logs.",
                 )
             )

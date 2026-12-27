@@ -140,7 +140,7 @@ async def _build_server_unlocked(
     schema: dict[str, Any],
     progress_msg: discord.Message | None = None,
     created_channel_ids: set[int] | None = None,
-    *, delta=None, created=None,
+    *, delta=None, created=None, settings=None,
 ) -> tuple[list[str], dict[str, discord.Role]]:
     """Build roles, categories, and channels in *guild* from *schema*.
 
@@ -149,6 +149,7 @@ async def _build_server_unlocked(
     Raises on fatal errors after rolling-back partially created objects.
     """
     from services.layout_sync import resource_key
+    from services.structural_history import record
     if created is None:
         created = {}
     created_roles: list[discord.Role] = []
@@ -182,6 +183,7 @@ async def _build_server_unlocked(
             )
             created_roles.append(role)
             created[resource_key("role", role_data["name"])] = role.id
+            await record(settings, guild.id, created)
             role_map[role_data["name"]] = role
             logs.append(f"Created role: **{role.name}**")
             progress.advance()
@@ -217,6 +219,7 @@ async def _build_server_unlocked(
                     await _update_progress(progress_msg, progress)
 
                 created[resource_key("category", cat_data["name"])] = category.id
+                await record(settings, guild.id, created)
 
             for ch_data in cat_data.get("channels", []):
                 # ── Per-channel permission overwrites ────────────────────────
@@ -255,6 +258,7 @@ async def _build_server_unlocked(
                     vc = await guild.create_voice_channel(**kwargs)
                     created_channels.append(vc)
                     created[key] = vc.id
+                    await record(settings, guild.id, created)
                     perm_note = f" (perms: {', '.join(o.get('role','') for o in ch_data.get('permission_overwrites', []))})" if ch_overwrites else ""
                     logs.append(f"Created voice channel: **{ch_data['name']}**{perm_note}")
                 else:
@@ -270,6 +274,7 @@ async def _build_server_unlocked(
                     tc = await guild.create_text_channel(**kwargs)
                     created_channels.append(tc)
                     created[key] = tc.id
+                    await record(settings, guild.id, created)
                     if created_channel_ids is not None:
                         created_channel_ids.add(tc.id)
                     perm_note = f" (perms: {', '.join(o.get('role','') for o in ch_data.get('permission_overwrites', []))})" if ch_overwrites else ""
@@ -352,12 +357,15 @@ async def build_server(
     approval=None,
     authorize=None,
     actor_id=None,
+    approved_deletions=None,
 ) -> tuple[list[str], dict[str, discord.Role]]:
     """Validate, reserve this server, then perform cleanup and creation."""
     lock = quarantine.lock if quarantine is not None else nullcontext()
     async with build_session(guild.id), lock:
         from services.layout_sync import project, completed_state, check_quarantine
+        from services.structural_history import History, begin, deletion_list, require_review
         state = settings.get(guild.id) if settings else {}
+        require_review(state)
         if approval:
             approval.verify(guild, schema, settings.get(guild.id) if settings else state, actor_id, clean_existing)
         if authorize and not authorize():
@@ -378,20 +386,44 @@ async def build_server(
         if authorize and not authorize():
             raise ValueError("Permission changed. Start a new preview.")
         cleanup_logs = []
+        pending = delta.schema if delta else schema
+        operations = [["create role", r["name"]] for r in pending.get("roles", [])]
+        if pending.get("server_name"):
+            operations.append(["rename", pending["server_name"]])
+        for category in pending.get("categories", []):
+            if not delta or category["name"] not in delta.categories:
+                operations.append(["create category", category["name"]])
+            for channel in category.get("channels", []):
+                operations.append(["create channel", category["name"], channel["name"]])
+                operations.extend(["create thread", channel["name"], thread["name"]]
+                                  for thread in channel.get("threads", []))
         if clean_existing:
-            if safe_channel_id is None or guild.get_channel(safe_channel_id) is None:
-                raise ValueError("The command channel must exist before cleanup can start.")
-            for channel in list(guild.channels):
-                if channel.id != safe_channel_id:
-                    await channel.delete(reason="Confirmed server builder cleanup")
-            for role in list(guild.roles):
-                if not (role.is_default() or role.managed or role >= guild.me.top_role):
-                    await role.delete(reason="Confirmed server builder cleanup")
-            cleanup_logs.append("Removed existing channels and eligible roles as confirmed.")
+            if not settings or not approval or not authorize or not quarantine:
+                raise ValueError("Cleanup requires a verified preview, storage and quarantine checks.")
+            if approved_deletions != deletion_list(guild, safe_channel_id):
+                raise ValueError("Cleanup targets changed. Review again.")
+            backup = await History(settings.filename.parent, guild.id).save(guild)
+            operations = [["delete", *item] for item in approved_deletions] + operations
+            cleanup_logs.append(f"Verified structural backup: {backup['id']}")
+        await begin(settings, guild.id, operations)
+        if approval:
+            approval.verify(guild, schema, state, actor_id, clean_existing)
+        if authorize and not authorize():
+            raise ValueError("Permission changed. Start a new preview.")
+        if clean_existing:
+            if approved_deletions != deletion_list(guild, safe_channel_id):
+                raise ValueError("Cleanup targets changed. Review again.")
+            for kind, identifier, name in approved_deletions:
+                item = guild.get_channel(identifier) if kind == "channel" else guild.get_role(identifier)
+                if (item is None or item.name != name or not authorize()
+                        or (kind == "role" and (item.is_default() or item.managed or item >= guild.me.top_role))):
+                    raise ValueError("Cleanup interrupted. Check /server_history.")
+                await item.delete(reason="Confirmed server builder cleanup")
+            cleanup_logs.append("Removed only the confirmed targets.")
         created = {}
         logs, role_map = await _build_server_unlocked(
-            guild, delta.schema if delta else schema, progress_msg, created_channel_ids,
-            delta=delta, created=created)
+            guild, pending, progress_msg, created_channel_ids,
+            delta=delta, created=created, settings=settings)
         if settings:
             await settings.update(guild.id, **completed_state(state, schema, created, cleanup=clean_existing))
         return cleanup_logs + logs, role_map

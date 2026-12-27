@@ -171,3 +171,5 @@ Keep `data/quarantine.json` and `data/butler.sqlite3` on persistent storage and 
 
 
 Use [the Wispbyte deployment steps and moderation audit](../MODERATION_AUDIT.md#wispbyte-deployment) for the persistent data path, permissions and rollback details.
+
+See [structural history and recovery](recovery.md) for private backups, cleanup confirmation, interrupted builds and rollback.

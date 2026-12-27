@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Literal
+from services.json_builder import build_session
+from services.structural_history import History, reconcile, restore_preview
 import io
 import json
 from pathlib import Path
@@ -217,6 +220,49 @@ class BuilderTools(commands.Cog, name="Builder Tools"):
             delegate_check=self.can_delegate,
         )
         view.message = await respond(interaction, embed=view.review_embed(), view=view)
+
+    @app_commands.command(name="server_history", description="Private layout backups, restore preview and interrupted builds.")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.checks.has_permissions(administrator=True)
+    @acknowledged(ephemeral=True)
+    async def server_history(self, interaction: discord.Interaction,
+                             action: Literal["save", "list", "export", "compare", "restore_preview",
+                                             "reconcile", "acknowledge"], identifier: str = ""):
+        if not _diff_admin(interaction):
+            return await respond(interaction, "Server administrators only.", ephemeral=True)
+        guild = interaction.guild
+        history = History(self.settings.filename.parent, guild.id)
+        try:
+            async with build_session(guild.id):
+                state = self.settings.get(guild.id)
+                if action == "save":
+                    saved = await history.save(guild)
+                    return await respond(interaction, f"Verified snapshot `{saved['id']}`.", ephemeral=True)
+                if action == "reconcile":
+                    output = reconcile(guild, state)
+                elif action == "acknowledge":
+                    if state.get("build_status") != "pending" or state["journal"]["id"] != identifier:
+                        raise ValueError("No matching pending operation.")
+                    await self.settings.update(guild.id, build_status="reviewed")
+                    return await respond(interaction, "Review recorded. Create a fresh preview. Nothing was retried.",
+                                         ephemeral=True)
+                else:
+                    records = await history.read()
+                    if action == "list":
+                        lines = [f"{row['timestamp']} · `{row['id']}`" for row in records]
+                        return await respond(interaction, "\n".join(lines) or "No backups yet.", ephemeral=True)
+                    snapshot = next((row for row in records if row["id"] == identifier), None)
+                    if not snapshot:
+                        raise ValueError("Unknown snapshot.")
+                    output = snapshot if action == "export" else restore_preview(snapshot, guild)
+                    if action == "compare":
+                        output["resources"] = [item for item in output["resources"] if item["status"] != "keep"]
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+            return await respond(interaction, "Check the ID, storage and active builds. No changes were applied.",
+                                 ephemeral=True)
+        data = json.dumps(output, indent=2, ensure_ascii=False).encode("utf-8")
+        await respond(interaction, file=discord.File(io.BytesIO(data), filename=f"{action}.json"), ephemeral=True)
 
     @app_commands.command(name="server_diff", description="Privately compare a plan or the last build without changing the server.")
     @app_commands.choices(template=TEMPLATE_CHOICES)

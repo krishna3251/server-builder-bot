@@ -14,7 +14,8 @@ CHECKS = {
     "examples": (("syntax",), ["-m", "server_builder_plans", *sorted(map(str, ROOT.glob("examples/*-server.json")))]),
     "comparison": (("examples",), ["-m", "unittest", "discover", "-s", "tests", "-p", "test_server_diff.py"]),
     "sync": (("comparison",), ["-m", "unittest", "discover", "-s", "tests", "-p", "test_layout_sync.py"]),
-    "regression": (("sync",), ["-m", "unittest", "discover", "-s", "tests"]),
+    "history": (("sync",), ["-m", "unittest", "discover", "-s", "tests", "-p", "test_structural_history.py"]),
+    "regression": (("history",), ["-m", "unittest", "discover", "-s", "tests"]),
 }
 
 
