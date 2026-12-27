@@ -28,3 +28,5 @@ data/
 # Project-local development environments
 .venv/
 venv/
+
+dashboard/node_modules/

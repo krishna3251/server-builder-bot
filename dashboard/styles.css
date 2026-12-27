@@ -1,0 +1,16 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+@layer base {
+  body { @apply bg-slate-100 text-slate-900 antialiased; }
+  h2 { @apply text-lg font-semibold tracking-tight mb-3; }
+  label { @apply block text-sm font-medium text-slate-600; }
+  input, select { @apply block w-full my-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900; }
+  button, a { @apply inline-block rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold hover:bg-slate-100 disabled:opacity-50; }
+  section { @apply min-w-0 bg-white rounded-xl border border-slate-200 p-5 shadow-sm; }
+  small { @apply block text-slate-500 leading-relaxed; }
+}
+@layer components {
+  .accent { @apply border-indigo-700 bg-indigo-700 text-white hover:bg-indigo-800; }
+  .eyebrow { @apply text-xs font-bold text-indigo-700 tracking-widest uppercase; }
+}
