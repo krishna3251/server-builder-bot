@@ -7,13 +7,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from services.server_diff import Snapshot
 from utils.storage import write_json_atomic
 
 LIMIT = 10
 
 
 def capture(guild):
+    from services.server_diff import Snapshot
     snapshot = Snapshot.capture(guild)
     positions = {r.id: r.position for r in [*guild.roles, *guild.channels]}
     return {
