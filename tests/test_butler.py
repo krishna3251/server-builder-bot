@@ -842,3 +842,37 @@ class ButlerTests(unittest.IsolatedAsyncioTestCase):
             reason, permanent, _ = delivery_failure(exc)
             self.assertEqual(reason, expected)
             self.assertEqual(permanent, code != 40003)
+
+    async def test_owner_status_distinguishes_summary_and_old_failures(self):
+        self.bot.get_cog = Mock(return_value=NS(service=self.service))
+        await self.store.enqueue_report(10, str(self.service.today()), "initial")
+        self.owner.send.side_effect = discord.Forbidden(
+            NS(status=403, reason="Forbidden"), {"code": 50007, "message": "closed"})
+        await self.service.deliver()
+        self.now += 3 * 86400
+        await self.store.enqueue_report(10, str(self.service.today()), "daily")
+        self.owner.send.side_effect = [
+            discord.Forbidden(NS(status=403, reason="Forbidden"), {"code": 50013, "message": "permission"}),
+            None,
+        ]
+        await self.service.deliver()
+        event = self.interaction(self.owner.id)
+        await MaintenanceCog.delivery.callback(MaintenanceCog(self.bot), event, "status")
+        embed = event.edit_original_response.call_args.kwargs["embed"]
+        self.assertIn("text summary only", embed.description)
+        self.assertIn("Outside retry window", embed.fields[0].value)
+        self.assertNotIn("Retry reference", embed.fields[0].value)
+        event.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+
+    async def test_delivery_probe_has_private_recovery_for_blocked_owner(self):
+        self.bot.get_cog = Mock(return_value=NS(service=self.service))
+        event = self.interaction(self.owner.id)
+        event.user.send = AsyncMock(side_effect=discord.Forbidden(
+            NS(status=403, reason="Forbidden"), {"code": 50007, "message": "closed"}))
+        await MaintenanceCog.delivery.callback(MaintenanceCog(self.bot), event, "test")
+        message = event.edit_original_response.call_args.kwargs["content"]
+        self.assertIn("DM privacy", message)
+        self.assertIn("/butler report", message)
+        event.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        event.user.send.assert_awaited_once()
+        self.guild_owner.send.assert_not_awaited()

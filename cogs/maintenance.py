@@ -106,12 +106,20 @@ class MaintenanceCog(commands.Cog, name="Maintenance"):
             return await respond(interaction, "This report is unavailable for retry. Reports can be retried for up to 48 hours. Use `/butler report` to open retained reports.")
 
         last_sent, failures = await service.store.owner_report_deliveries(guild_id, recipient)
-        last = f"<t:{int(last_sent)}:F>" if last_sent else "No successful reports recorded for your account."
-        embed = info_embed("Your report delivery", f"Last successful DM: {last}\nUse `test` to check your inbox or `retry` with a failed report reference.")
+        last = "No successful reports recorded for your account."
+        if last_sent:
+            last = f"<t:{int(last_sent['sent'])}:F>"
+            if last_sent["failure"] == "summary_only":
+                last += " (text summary only). Open `/butler report` privately for details."
+        embed = info_embed("Your report delivery", f"Last successful DM: {last}\n"
+                           "Previous failures are retained. Use `test` to check delivery now. "
+                           "Only eligible reports from the last 48 hours can be retried.")
         for row in failures:
             day = json.loads(row["payload"])["day"]
-            reason = (row["failure"] or "unknown").replace('_', ' ')
-            embed.add_field(name=day, value=f"`{row['id']}` · {reason}", inline=False)
+            reason = (row["failure"] or "legacy unknown").replace('_', ' ')
+            retryable = row["created"] >= service.clock() - 172800 and row["failure"] not in {"expired", "owner_changed"}
+            action = f"Retry reference `{row['id']}`" if retryable else "Outside retry window or unavailable"
+            embed.add_field(name=day, value=f"{reason} · {action}", inline=False)
         await respond(interaction, embed=embed, allowed_mentions=discord.AllowedMentions.none())
 
     @maintenance.command(name="inbox", description="Review or update private owner incidents")

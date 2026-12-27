@@ -660,15 +660,17 @@ class ButlerStore:
     async def owner_report_deliveries(self, guild, recipient):
         def work(conn):
             last_sent = conn.execute(
-                "SELECT MAX(sent) FROM outbox WHERE guild=? AND recipient=? AND kind IN ('initial','daily') AND status='sent'",
+                """SELECT sent, failure FROM outbox WHERE guild=? AND recipient=?
+                   AND kind IN ('initial','daily') AND status='sent' AND sent IS NOT NULL
+                   ORDER BY sent DESC, id DESC LIMIT 1""",
                 (guild, recipient),
-            ).fetchone()[0]
+            ).fetchone()
             failed = [dict(row) for row in conn.execute(
                 """SELECT id,payload,failure,created FROM outbox
                    WHERE guild=? AND recipient=? AND kind IN ('initial','daily') AND status='failed'
                    ORDER BY created DESC LIMIT 5""", (guild, recipient),
             )]
-            return last_sent, failed
+            return dict(last_sent) if last_sent else None, failed
 
         return await self.run(work)
 
