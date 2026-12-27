@@ -19,6 +19,7 @@ from engines.guild.channel_engine import ChannelEngine
 from engines.guild.permission_engine import permission_engine
 from engines.guild.role_engine import RoleEngine
 from services.json_builder import build_session
+from services.builder_storage import shared_reservation
 from services.structural_history import begin, record, require_review
 from services.layout_sync import builder_settings, check_quarantine, completed_state, project, resource_key
 from services.quarantine_service import QuarantineService
@@ -134,7 +135,8 @@ class DamuEngine:
                 quarantine = getattr(client.get_cog("Security"), "quarantine_service", None) if client else None
                 if not isinstance(quarantine, QuarantineService):
                     quarantine = None
-                async with quarantine.lock if quarantine else nullcontext():
+                guard = quarantine.lock if quarantine else nullcontext()
+                async with shared_reservation(settings, guild.id), guard:
                     state = settings.get(guild.id) if settings else {}
                     require_review(state)
                     schema = plan.metadata["schema"]

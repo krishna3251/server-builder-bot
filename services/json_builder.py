@@ -361,7 +361,8 @@ async def build_server(
 ) -> tuple[list[str], dict[str, discord.Role]]:
     """Validate, reserve this server, then perform cleanup and creation."""
     lock = quarantine.lock if quarantine is not None else nullcontext()
-    async with build_session(guild.id), lock:
+    from services.builder_storage import shared_reservation
+    async with build_session(guild.id), shared_reservation(settings, guild.id), lock:
         from services.layout_sync import project, completed_state, check_quarantine
         from services.structural_history import History, begin, deletion_list, require_review
         state = settings.get(guild.id) if settings else {}

@@ -1,0 +1,14 @@
+services:
+  bot:
+    build: .
+    env_file: .env
+    environment:
+      BOT_DATA_DIR: /app/data
+    restart: unless-stopped
+    volumes:
+      - bot-data:/app/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+volumes:
+  bot-data:
