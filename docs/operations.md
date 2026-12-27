@@ -97,7 +97,7 @@ Run **one bot process**. Economy and ticket transition locks are process-local. 
 
 Tickets use MongoDB when MONGO_URI is configured and atomic local JSON otherwise. A configured but unavailable database never silently falls back. An OpenRouter key is required for AI requests; AI_MODEL can override the default model. `/diagnostics` distinguishes configuration from verified connectivity. Enable **Server Members Intent** and **Message Content Intent** in the Discord Developer Portal. The bot must also have the relevant permissions and role position. Presets that create Administrator roles require the bot to be able to grant Administrator.
 
-The HTTP health endpoint returns 503 until Discord is ready or if a cog failed to load. It does not verify every remote dependency. Missing `DISCORD_TOKEN` exits with an error. Cleaning an existing server permanently deletes content; rollback only covers newly created resources.
+Waitress serves the health endpoints. `/health` checks the process. `/ready` returns 503 until Discord is ready, or when a module fails to load or commands fail to sync. It does not verify every remote dependency. Missing `DISCORD_TOKEN` exits with an error. Cleaning an existing server permanently deletes content; rollback only covers newly created resources.
 
 Offline checks (no credentials needed):
 
@@ -120,6 +120,26 @@ Commands acknowledge before slow work. Read-only results provide Refresh/Command
 Shop XP Boost purchases now enable double message XP for one hour, stacking time on repeat purchases. Badge/colour entries remain collectibles or staff-fulfilled vouchers, not automatic Discord role grants.
 
 ## Server butler
+
+New servers default to **Warn only** for repeat mass mentions. An explicit
+`BUTLER_ANTI_PING_MODE` or legacy `BUTLER_ANTI_PING_DELETE` value overrides
+the built-in default. A saved server policy takes priority over both.
+
+For the first upgrade, stop the old process and privately back up the data
+directory, including the Butler SQLite ledger. Keep the same directory and
+environment settings for the first startup. Existing ledger servers with no
+saved policy inherit a saved copy of the previous mode during the one-time
+upgrade. Saved policies, exceptions and cooldowns stay intact. If the host
+explicitly sets `delete`, change that default to `warn` **after** the first
+successful upgrade to apply it to future servers.
+
+Startup and `/butler status` group completed jobs by the time they were queued.
+All pending jobs appear separately. Older failures are historical counts.
+A text summary delivered when Discord rejects a rich report is labelled
+`sent/summary_only`. The recipient can request the full report privately with
+`/butler report`. A blocked inbox receives no text fallback. An owner can check
+their own inbox with `/maintenance delivery action:test`. Discord privacy
+settings can still prevent delivery.
 
 Butler allows one actual Discord mass-mention message per author and server every three hours by default. The same policy applies to members, moderators, administrators and the owner. An edit that introduces a mass mention uses the same rules. Discord announces mass mentions before the bot can remove a message, so removal cannot retract an already delivered notification.
 

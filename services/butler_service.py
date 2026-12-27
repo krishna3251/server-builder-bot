@@ -39,9 +39,16 @@ class ButlerSettings:
     report_minute: int = 5
     retention_days: int = 30
     guild_ids: frozenset = frozenset()
-    anti_ping_delete: bool = True
+    anti_ping_delete: bool | None = None
     trusted_channels: frozenset[int] = frozenset()
     mode: str | None = None
+
+    def default_mode(self, *, legacy=False):
+        if self.mode in {"delete", "warn", "disabled"}:
+            return self.mode
+        if self.mode is None and self.anti_ping_delete is not None:
+            return "delete" if self.anti_ping_delete else "disabled"
+        return "delete" if legacy and self.mode is None else "warn"
 
     @classmethod
     def from_env(cls):
@@ -70,7 +77,7 @@ class ButlerSettings:
             integer_env("BUTLER_REPORT_MINUTE", 5, 0, 59),
             integer_env("BUTLER_RETENTION_DAYS", 30, 7, 90),
             ids,
-            env_enabled("BUTLER_ANTI_PING_DELETE"),
+            env_enabled("BUTLER_ANTI_PING_DELETE") if "BUTLER_ANTI_PING_DELETE" in os.environ else None,
             trusted_channel_ids(),
             os.getenv("BUTLER_ANTI_PING_MODE", "").strip().lower() or None,
         )
@@ -96,7 +103,8 @@ class ButlerService:
         self.clock = clock or time.time
         self.zone = ZoneInfo(self.settings.timezone_name)
         self.store = ButlerStore(
-            path, retention_days=self.settings.retention_days, clock=self.clock
+            path, retention_days=self.settings.retention_days, clock=self.clock,
+            legacy_mode=self.settings.default_mode(legacy=True),
         )
         self.owner_id = self.settings.owner_id
         self._app_owner = None
@@ -176,9 +184,7 @@ class ButlerService:
         await self.store.enqueue_report(guild.id, str(self.today()), "initial")
 
     async def policy(self, guild_id, update=None):
-        mode = self.settings.mode
-        if mode not in {"delete", "warn", "disabled"}:
-            mode = "delete" if self.settings.anti_ping_delete else "disabled"
+        mode = self.settings.default_mode()
         defaults = {"mode": mode, "seconds": 10800,
                     "exceptions": sorted(self.settings.trusted_channels)}
         async with self._policy_lock:
@@ -480,6 +486,7 @@ class ButlerService:
                     user = self.bot.get_user(recipient) or await self.bot.fetch_user(
                         recipient
                     )
+                    summary_only = False
                     if job["kind"] in {"initial", "daily"}:
                         day = datetime.strptime(payload["day"], "%Y-%m-%d").date()
                         key = (job["guild"], day)
@@ -489,14 +496,26 @@ class ButlerService:
                         if job["kind"] == "initial":
                             embed = embed.copy()
                             embed.title = f"Today's first ledger — {day}"
-                        await user.send(
-                            embed=embed,
-                            file=discord.File(
-                                io.BytesIO(text.encode()),
-                                filename=f"server-{job['guild']}-{day}.txt",
-                            ),
-                            allowed_mentions=discord.AllowedMentions.none(),
-                        )
+                        try:
+                            await user.send(
+                                embed=embed,
+                                file=discord.File(io.BytesIO(text.encode()), filename=f"server-{job['guild']}-{day}.txt"),
+                                allowed_mentions=discord.AllowedMentions.none(),
+                            )
+                        except discord.HTTPException as exc:
+                            # A rich message can be rejected even when text DMs work.
+                            # Never retry a closed inbox or redirect to another recipient.
+                            if exc.code not in {50013, 40005}:
+                                raise
+                            summary = embed.description.rsplit("\n", 1)[0]
+                            await user.send(
+                                f"{embed.title}\n{summary[:1550]}\n"
+                                f"Attachment unavailable. Open `/butler report date:{day}` in server {job['guild']}.",
+                                allowed_mentions=discord.AllowedMentions.none(),
+                            )
+                            summary_only = True
+                            log.info("Butler summary delivered without attachment guild=%s code=%s",
+                                     job["guild"], exc.code)
                     else:
                         if job["kind"] == "moderation":
                             text = payload["summary"]
@@ -520,13 +539,12 @@ class ButlerService:
                         await user.send(
                             text[:1900], allowed_mentions=discord.AllowedMentions.none()
                         )
-                    await self.store.delivered(job["id"])
+                    await self.store.delivered(job["id"], summary_only=summary_only)
                 except Exception as exc:
                     reason, permanent, retry_after = delivery_failure(exc)
                     terminal = await self.store.failed(job["id"], reason, permanent=permanent, retry_after=retry_after)
-                    self.last_error = f"Private delivery failed: {reason}"
-                    log.warning("Butler delivery guild=%s kind=%s job=%s reason=%s",
-                                job["guild"], job["kind"], job["id"], reason)
+                    log.warning("Butler delivery guild=%s kind=%s reason=%s code=%s terminal=%s",
+                                job["guild"], job["kind"], reason, getattr(exc, "code", None), terminal)
                     guild = getattr(self.bot, "get_guild", lambda identifier: None)(job["guild"])
                     if terminal and guild and job["kind"] in {"warning", "incident", "moderation"}:
                         embed = discord.Embed(
@@ -543,9 +561,15 @@ def delivery_failure(exc):
         return "rate_limited", False, exc.retry_after
     if isinstance(exc, discord.NotFound):
         return "missing_user" if exc.code in (0, 10013) else "discord_not_found", True, 0
-    if isinstance(exc, discord.Forbidden):
-        return "closed_dms" if exc.code == 50007 else "missing_permissions", True, 0
     if isinstance(exc, discord.HTTPException):
+        if exc.code in (40003, 40004):
+            return "dm_throttled", False, 60
+        reason = {50007: "closed_dms", 50278: "no_mutual_server", 50001: "missing_access",
+                  50013: "missing_permissions"}.get(exc.code)
+        if reason:
+            return reason, True, 0
+        if exc.status == 403:
+            return "dm_forbidden", True, 0
         if exc.status == 429:
             try:
                 retry = float(exc.response.headers.get("Retry-After", "0"))

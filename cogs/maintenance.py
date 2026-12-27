@@ -88,7 +88,15 @@ class MaintenanceCog(commands.Cog, name="Maintenance"):
                 ), timeout=5)
             except (discord.HTTPException, discord.RateLimited, TimeoutError, OSError) as exc:
                 reason, _, _ = delivery_failure(exc)
-                return await respond(interaction, f"The test DM failed: {reason.replace('_', ' ')}.")
+                help_text = {
+                    "closed_dms": "Check DM privacy and blocks for this bot.",
+                    "no_mutual_server": "Check that you and the bot share a server.",
+                    "missing_permissions": "Discord rejected the direct message. Check the bot's DM access.",
+                    "dm_throttled": "Wait before testing again.",
+                    "rate_limited": "Wait before testing again.",
+                }.get(reason, "Check your inbox settings and try again later.")
+                return await respond(interaction, f"DM test failed ({reason.replace('_', ' ')}). "
+                                     f"{help_text} Use `/butler report` privately here.")
             return await respond(interaction, "Test DM delivered to your account.")
         if action == "retry":
             if not reference:

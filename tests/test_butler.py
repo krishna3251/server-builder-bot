@@ -41,7 +41,7 @@ class ButlerTests(unittest.IsolatedAsyncioTestCase):
             is_owner=AsyncMock(side_effect=lambda user: user.id == 42),
             is_ready=Mock(return_value=True),
         )
-        self.settings = ButlerSettings(owner_id=42, timezone_name="UTC")
+        self.settings = ButlerSettings(owner_id=42, timezone_name="UTC", anti_ping_delete=True)
         self.service = ButlerService(
             self.bot,
             Path(self.tmp.name) / "butler.sqlite3",
@@ -768,3 +768,77 @@ class ButlerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await task
         self.assertFalse(self.store.lock.locked())
+
+    async def test_new_guild_warns_without_deleting_and_legacy_switch_still_works(self):
+        with patch.dict("os.environ", {}, clear=True):
+            self.service.settings = ButlerSettings.from_env()
+        self.assertEqual((await self.service.policy(10))["mode"], "warn")
+        await self.service.mention(self.message(1))
+        repeat = self.message(2)
+        await self.service.mention(repeat)
+        repeat.delete.assert_not_awaited()
+        for value, expected in (("true", "delete"), ("false", "disabled")):
+            with patch.dict("os.environ", {"BUTLER_ANTI_PING_DELETE": value}, clear=True):
+                self.assertEqual(ButlerSettings.from_env().default_mode(), expected)
+        self.assertEqual(ButlerSettings(mode="typo").default_mode(), "warn")
+
+    async def test_upgrade_preserves_existing_servers_and_applies_new_default_only_once(self):
+        await self.store.begin(11, "Disabled", [])
+        await self.service.policy(11, lambda p: p.update(mode="disabled", seconds=600, exceptions=[567]))
+        await self.store.run(lambda db: db.execute("PRAGMA user_version=3").fetchone())
+        def reopen():
+            return ButlerService(self.bot, self.store.path, ButlerSettings(timezone_name="UTC"),
+                                 clock=lambda: self.now)
+        upgraded = reopen()
+        await upgraded.store.begin(12, "New", [])
+        self.assertEqual((await upgraded.policy(10))["mode"], "delete")
+        self.assertEqual(await upgraded.policy(11), {"mode": "disabled", "seconds": 600, "exceptions": [567]})
+        self.assertEqual((await upgraded.policy(12))["mode"], "warn")
+        await upgraded.policy(10, lambda p: p.update(mode="warn"))
+        reopened = reopen()
+        self.assertEqual((await reopened.policy(10))["mode"], "warn")
+        self.assertEqual((await reopened.policy(12))["mode"], "warn")
+
+    async def test_report_attachment_rejection_uses_private_text_summary_once(self):
+        await self.store.enqueue_report(10, str(self.service.today()), "daily")
+        self.owner.send.side_effect = [
+            discord.Forbidden(NS(status=403, reason="Forbidden"), {"code": 50013, "message": "permissions"}),
+            None,
+        ]
+        await self.service.deliver()
+        await self.service.deliver()
+        self.assertEqual(self.owner.send.await_count, 2)
+        self.guild_owner.send.assert_awaited_once()
+        fallback = self.owner.send.await_args
+        self.assertIn("/butler report date:", fallback.args[0])
+        self.assertNotIn("TXT attachment", fallback.args[0])
+        self.assertNotIn("file", fallback.kwargs)
+        self.assertNotIn("embed", fallback.kwargs)
+        self.assertEqual(fallback.kwargs["allowed_mentions"].to_dict(), discord.AllowedMentions.none().to_dict())
+        self.assertIn("sent/summary_only=1", await self.store.delivery_summary(10))
+
+    async def test_report_blocked_dm_never_retries_or_reveals_another_guild_failure(self):
+        await self.store.enqueue_report(10, str(self.service.today()), "daily")
+        self.owner.send.side_effect = discord.Forbidden(
+            NS(status=403, reason="Forbidden"), {"code": 50007, "message": "closed"})
+        await self.service.deliver()
+        await self.service.deliver()
+        self.owner.send.assert_awaited_once()
+        self.assertIn("failed/closed_dms=1", await self.store.delivery_summary(10))
+        self.assertNotIn("closed_dms", await self.store.delivery_summary(11))
+        self.assertIsNone(self.service.last_error)
+        self.now += 86401
+        summary = await self.store.delivery_summary(10)
+        self.assertIn("older failures=1", summary)
+        self.assertNotIn("closed_dms", summary)
+        self.assertIn(("failed", "closed_dms", 1), await self.store.delivery_health(10))
+
+    def test_dm_reasons_and_retry_classification(self):
+        from services.butler_service import delivery_failure
+        for code, expected in [(50007, "closed_dms"), (50001, "missing_access"),
+                               (50278, "no_mutual_server"), (50013, "missing_permissions"),
+                               (0, "dm_forbidden"), (40003, "dm_throttled")]:
+            exc = discord.Forbidden(NS(status=403, reason="Forbidden"), {"code": code, "message": "test"})
+            reason, permanent, _ = delivery_failure(exc)
+            self.assertEqual(reason, expected)
+            self.assertEqual(permanent, code != 40003)
