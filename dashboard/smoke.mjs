@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 const browser = await chromium.launch();
 try {
   const page=await browser.newPage();
+  page.on("pageerror",e=>console.error(e.message));
+  page.on("console",m=>{if(m.type()==="error")console.error(m.text())});
   page.setDefaultTimeout(8000);
   await page.route('**/*',async route=>{
     const url=new URL(route.request().url());
@@ -17,7 +19,7 @@ try {
       '/api/guilds/10/progress':{status:'complete'},
       '/api/guilds/10/simulate':{view:true,post:false,connect:false},
       '/api/catalog/esports':plan,
-      '/api/validate':route.request().postDataJSON()
+      '/api/validate':path==="/api/validate"?route.request().postDataJSON():null
     };
     return route.fulfill({json:routes[path]});
   });

@@ -2,7 +2,7 @@
   "name": "builder-review",
   "private": true,
   "scripts": {
-    "build": "tsc --noEmit --strict --target ES2020 --moduleResolution node --jsx react-jsx --module ESNext app.tsx && esbuild app.tsx --bundle --minify --outfile=dist/app.js && tailwindcss -i styles.css --content ./app.tsx --minify -o dist/styles.css && cp index.html dist/"
+    "build": "tsc --noEmit --strict --target ES2020 --moduleResolution node --jsx react-jsx --module ESNext app.tsx && esbuild app.tsx --jsx=automatic --bundle --minify --outfile=dist/app.js && tailwindcss -i styles.css --content ./app.tsx --minify -o dist/styles.css && cp index.html dist/"
   },
   "dependencies": {"react":"18.3.1","react-dom":"18.3.1"},
   "devDependencies": {
