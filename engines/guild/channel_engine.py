@@ -7,6 +7,7 @@ from typing import Any
 
 import discord
 
+from services.layout_names import layout_name
 from core.errors import PermissionError, ResourceNotFoundError, ValidationError
 from engines.guild.permission_engine import PermissionPreset, permission_engine
 
@@ -31,6 +32,8 @@ class ChannelEngine:
         ch_type = str(params.get("type", "text")).lower()
         if ch_type not in {"text", "voice", "forum", "stage"}:
             raise ValidationError("Choose a supported channel type.", field="type")
+
+        name = layout_name(ch_type, name)
 
         # Resolve category if specified
         category: discord.CategoryChannel | None = None

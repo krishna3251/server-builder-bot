@@ -21,6 +21,7 @@ from server_builder_plans import MAX_PLAN_BYTES
 from services.error_service import SafeView
 from services.server_diff import Snapshot, Status, compare
 from services.guild_settings import GuildSettings
+from services.inspection_jobs import Inspections
 from services.builder_storage import DatabaseSettings, shared_reservation
 from services.json_builder import _resolve_permissions, _styled_name
 from services.template_service import example_plan, parse_plan, read_plan_attachment
@@ -157,6 +158,7 @@ class BuilderTools(commands.Cog, name="Builder Tools"):
         filename = str(Path(config.DATA_DIR) / "builder_tools.json")
         self.settings = (DatabaseSettings(filename, config.BUILDER_DATABASE_URL)
                          if config.BUILDER_DATABASE_URL else GuildSettings(filename))
+        self.inspections = Inspections(Path(config.DATA_DIR) / "inspection_jobs.sqlite3")
         self.delegate_lock = asyncio.Lock()
 
     async def cog_load(self) -> None:
@@ -232,7 +234,7 @@ class BuilderTools(commands.Cog, name="Builder Tools"):
     @acknowledged(ephemeral=True)
     async def server_history(self, interaction: discord.Interaction,
                              action: Literal["save", "list", "export", "compare", "restore_preview",
-                                             "reconcile", "acknowledge"], identifier: str = ""):
+                                             "reconcile", "acknowledge", "inspect", "jobs"], identifier: str = ""):
         if not _diff_admin(interaction):
             return await respond(interaction, "Server administrators only.", ephemeral=True)
         guild = interaction.guild
@@ -243,7 +245,11 @@ class BuilderTools(commands.Cog, name="Builder Tools"):
                 if action == "save":
                     saved = await history.save(guild)
                     return await respond(interaction, f"Verified snapshot `{saved['id']}`.", ephemeral=True)
-                if action == "reconcile":
+                if action == "inspect":
+                    output = await self.inspections.run(Snapshot.capture(guild))
+                elif action == "jobs":
+                    output = await self.inspections.history(guild.id)
+                elif action == "reconcile":
                     output = reconcile(guild, state)
                 elif action == "acknowledge":
                     if state.get("build_status") != "pending" or state["journal"]["id"] != identifier:

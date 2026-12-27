@@ -257,3 +257,13 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         file = SimpleNamespace(filename="test.json", size=len(raw), read=AsyncMock(return_value=raw))
         reply = await self.run_command(json_file=file, manager=True)
         self.assertIn("Create 2", reply.kwargs["embed"].description)
+
+
+class AccessDeltaTests(unittest.TestCase):
+    def test_unchanged_bits_do_not_appear_in_access_changes(self):
+        from services.server_diff import _access_changes
+        old = discord.Permissions(send_messages=True)
+        new = discord.Permissions(send_messages=True, manage_channels=True)
+        message = _access_changes({(10, old.value, 0)}, {(10, new.value, 0)})
+        self.assertIn("manage channels", message)
+        self.assertNotIn("send messages", message)

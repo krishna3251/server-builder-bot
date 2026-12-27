@@ -122,3 +122,32 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "interrupted"):
             await build_server(self.guild, schema, settings=restarted)
         self.guild.create_role.assert_not_awaited()
+
+    async def test_announcement_settings_and_changed_topic(self):
+        news = self.guild.channels[1]
+        news.type = discord.ChannelType.news
+        news.topic, news.slowmode_delay, news.nsfw = "Releases", 10, True
+        saved = await self.history.save(self.guild)
+        self.assertEqual(saved["resources"][2]["settings"], {"topic": "Releases", "slowmode": 10, "NSFW": True})
+        news.topic = "Updates"
+        self.assertIn("review", restore_preview(saved, self.guild)["resources"][2]["status"])
+
+    async def test_restore_cannot_reuse_another_recorded_id(self):
+        saved = await self.history.save(self.guild)
+        channel = self.guild.channels.pop(1)
+        channel.id = self.guild.channels[1].id
+        self.guild.channels[1] = channel
+        report = restore_preview(saved, self.guild)["resources"]
+        self.assertIsNone(report[2]["candidate"])
+        self.assertEqual(report[3]["candidate"], channel.id)
+
+    async def test_cleanup_stops_before_deletion_on_normalized_duplicate(self):
+        schema = {"categories": [{"name": "Test", "channels": [{"name": "Role Info"}, {"name": "role-info"}]}]}
+        approval = Approval.capture(self.guild, schema, {}, 1, cleanup=True)
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            await build_server(self.guild, schema, settings=self.settings, actor_id=1, approval=approval,
+                               authorize=lambda: True, clean_existing=True, quarantine=self.journal,
+                               safe_channel_id=self.keep, approved_deletions=deletion_list(self.guild, self.keep))
+        self.assertEqual(self.settings.get(10), {})
+        for item in self.guild.channels:
+            item.delete.assert_not_awaited()

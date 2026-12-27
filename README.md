@@ -37,6 +37,8 @@ after installation, with no credentials or server changes.
 
 | Layout | Roles | Categories | Channels |
 | --- | ---: | ---: | ---: |
+| [Anime club](examples/anime-server.json) | 2 | 2 | 5 |
+| [Esports](examples/esports-server.json) | 3 | 2 | 5 |
 | [Minimal](examples/minimal-server.json) | 1 | 1 | 2 |
 | [Creator studio](examples/creator-server.json) | 1 | 3 | 6 |
 | [Study group](examples/study-server.json) | 4 | 5 | 17 |
@@ -45,6 +47,13 @@ after installation, with no credentials or server changes.
 | [Community](examples/community-server.json) | 6 | 5 | 19 |
 
 [JSON format and limits](examples/JSON_REFERENCE.md) · [Python API and CLI](server_builder_plans/README.md)
+
+## Review the unreleased changes
+
+See the [verification graph](docs/roadmap.md), [backup and recovery guide](docs/recovery.md),
+[container and SQL setup](docs/hosting.md) and [optional dashboard](dashboard/README.md).
+Run `python scripts/verify_roadmap.py --rounds 2` after installing the bot dependencies.
+Use `/server_diff` before confirming changes. A structural backup cannot restore messages.
 
 ## Run the Discord bot
 

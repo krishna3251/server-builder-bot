@@ -27,26 +27,49 @@ async def propose(guild, actor, prompt, use_ai=False):
     brief = prompt.strip()
     if not 3 <= len(brief) <= 800:
         raise ValueError("Use 3–800 characters for a layout request.")
+    lower = brief.casefold()
+    source = "LOCAL"
     if use_ai:
         schema, source, warnings = await intelligence_planner.plan_request(guild, actor, brief)
-    else:
-        lower = brief.casefold()
+    if source != "AI_PLANNER":
+        # The planner also guesses "new-channel" for an unrecognized mention of chat.
+        # Keep explicit drafts, never its generic channel or whole-server fallback.
         channel = re.fullmatch(r"(?:ek )?(?:(voice|text) )?channel ([\w-]{1,80}) (?:banao|bana do)", lower)
-        english = re.fullmatch(r"(?:make|create|add) (?:a )?(?:(voice|text) )?channel ([\w-]{1,80})", lower)
+        english = re.fullmatch(
+            r"(?:make|create|add|new) (?:a )?(?:(voice|text) )?channel (?:named |called )?([\w-]{1,80})", lower)
         match = channel or english
-        if match:
+        resource = re.search(r"\b(?:channel|category)\b", lower)
+        # "Valorant server with a voice channel" requests a template, whereas
+        # "create channel gaming-server" must stay a single resource.
+        template = re.search(r"(?<![\w-])(?:server|template)(?![\w-])", lower)
+        explicit = re.search(r"\b(?:make|create|add|new)\s+(?:a\s+)?(?:(?:voice|text|forum|stage)\s+)?"
+                             r"(?:channel|category)\s+\S", lower)
+        template_detail = resource and template and not explicit and template.start() < resource.start()
+        private = match and any(term in match[2] for term in ("staff", "private", "mod-", "ticket"))
+        if match and (channel or private or source != "RULE_BASED"):
             room = {"type": match[1] or "text", "name": match[2]}
             category = {"name": "CHANNELS", "channels": [room]}
-            if any(term in match[2] for term in ("staff", "private", "mod-", "ticket")):
+            if private:
                 category["permission_overwrites"] = [{"role": "@everyone", "deny": ["view_channel"]}]
             schema = {"categories": [category]}
-        else:
+            source = "LOCAL"
+        elif not template_detail and (resource or source == "RULE_BASED"):
+            if source != "RULE_BASED" or not explicit:
+                raise ValueError("Specify one category or channel name.")
+        elif source != "TEMPLATE_PRESET" or "creator" in lower or "professional" in lower:
+            # The built-in planner substitutes community for missing templates.
             topic = next((term for term in ("esports", "valorant", "anime", "gaming", "creator",
-                                             "study", "padhai", "community", "business") if term in lower), None)
+                                             "study", "padhai", "community", "business", "professional")
+                          if term in lower), None)
             if not topic:
                 raise ValueError("Try 'channel scrims banao', 'create voice channel lounge' or 'Valorant server'.")
-            schema = catalog_plan({"valorant": "esports", "padhai": "study"}.get(topic, topic))
-        source, warnings = "LOCAL", []
+            aliases = {"valorant": "esports", "padhai": "study", "professional": "business"}
+            schema = catalog_plan(aliases.get(topic, topic))
+            source = "LOCAL"
+        if source == "LOCAL":
+            warnings = ["AI unavailable. Review the offline draft."] if use_ai else []
+        if template_detail:
+            warnings.append("Base template only. Check the requested channels and categories before approval.")
     checked = schema_validator.parse_and_validate(schema)
     if schema_validator.check_security(checked):
         warnings.append("Elevated grants removed. Check the proposed roles.")

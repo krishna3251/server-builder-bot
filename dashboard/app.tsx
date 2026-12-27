@@ -9,11 +9,13 @@ type Draft = {server_name?:string, roles?:{name:string}[], categories?:{
 }[]};
 type Job = {status:string, receipts?:number, operations?:number};
 
+class AccessExpired extends Error {}
+
 async function api<T>(path:string, body?:unknown):Promise<T> {
   const response = await fetch("/api/"+path, body === undefined ? {} :
     {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   if (response.status===401 || response.status===403) {
-    window.location.assign("/"); throw Error("Sign in again.");
+    throw new AccessExpired("Check server access or sign in again in a new tab.");
   }
   if (!response.ok) throw Error((await response.json()).detail || "Request failed");
   return response.json();
@@ -69,6 +71,7 @@ function Editor({catalog}:{catalog:Index["catalog"]}) {
 }
 
 function Server({id,catalog}:{id:string,catalog:Index["catalog"]}) {
+  const [expired,setExpired]=useState(false);
   const [data,setData]=useState<Snapshot>();
   const [job,setJob]=useState<Job>();
   const [error,setError]=useState("");
@@ -78,11 +81,19 @@ function Server({id,catalog}:{id:string,catalog:Index["catalog"]}) {
   const path="guilds/"+id;
   useEffect(()=>{
     let current=true;
-    api<Snapshot>(path).then(d=>{if(current)setData(d)}).catch(e=>setError(String(e)));
-    const check=()=>api<Job>(path+"/progress").then(d=>{if(current)setJob(d)}).catch(()=>setJob(undefined));
+    if(expired)return;
+    const fail=(e:unknown)=>{
+      if(!current)return;
+      if(e instanceof AccessExpired){
+        setExpired(true); setData(undefined); setRoom(""); setRole(""); setResult(""); setJob(undefined);
+      }
+    };
+    api<Snapshot>(path).then(d=>{if(current)setData(d)}).catch(e=>{if(current)setError(String(e));fail(e)});
+    const check=()=>api<Job>(path+"/progress").then(d=>{if(current)setJob(d)})
+      .catch(e=>{if(current)setJob(undefined);fail(e)});
     check(); const timer=setInterval(check,15000);
     return ()=>{current=false;clearInterval(timer)};
-  },[id]);
+  },[id,expired]);
   useEffect(()=>{
     let current=true; setResult("");
     if(room)api<Record<string,boolean>>(path+"/simulate?channel="+room+"&roles="+role)
@@ -90,12 +101,15 @@ function Server({id,catalog}:{id:string,catalog:Index["catalog"]}) {
       .catch(()=>{if(current)setResult("Simulation unavailable")});
     return ()=>{current=false};
   },[room,role,id]);
-  const items=(data?.resources??[]).slice().sort((a,b)=>a.position-b.position);
-  const channels=items.filter(r=>["text","voice","stage","forum"].includes(r.kind));
-  return <><div className="mb-5 text-sm text-slate-600" role="status">Last build · {job?.status??"Unavailable"}
+  const items=(expired?[]:data?.resources??[]).slice().sort((a,b)=>a.position-b.position);
+  const channels=items.filter(r=>["text","voice","stage","forum","news"].includes(r.kind));
+  return <>{expired&&<p role="alert">Access expired. Your draft is still in this tab.{" "}
+    <a href="/login" target="_blank" rel="noopener noreferrer">Sign in in a new tab</a>{" "}
+    <button onClick={()=>{setError("");setExpired(false)}}>Retry access</button></p>}
+    <div className="mb-5 text-sm text-slate-600" role="status">Last build · {job?.status??"Unavailable"}
     {job?.operations? " · "+job.receipts+" creation receipts / "+job.operations+" planned operations":""}</div>
     <div className="grid gap-5 lg:grid-cols-[1fr_1.25fr_1fr] items-start">
-    <section><h2>Saved layout</h2><small>{data?new Date(data.timestamp).toLocaleString():error||"Loading…"}</small>
+    <section><h2>Saved layout</h2><small>{expired?"Sign in to view":data?new Date(data.timestamp).toLocaleString():error||"Loading…"}</small>
       <div className="max-h-[32rem] overflow-auto break-words">
       {[{id:"",name:"Uncategorized"},...items.filter(r=>r.kind==="category")].map(cat=>{
         const children=channels.filter(r=>(r.parent??"")===cat.id);

@@ -7,7 +7,8 @@ from asyncio import TimeoutError
 from utils.interactions import acknowledged, respond, defer_response
 
 import json
-from services.layout_sync import Approval, builder_settings, project
+from services.layout_names import layout_name
+from services.layout_sync import Approval, builder_settings, impact_report, project
 from services.structural_history import deletion_list
 import logging
 
@@ -18,6 +19,7 @@ from discord.ext import commands
 from services.permission_service import can_assign_role
 from services.quarantine_service import QuarantineService, has_quarantine_record
 from server_builder_plans import MAX_PLAN_BYTES
+from server_builder_plans.schema import _resolve_permissions
 from services.template_service import parse_plan, generate_plan
 from services.error_service import SafeView, SafeModal, report_error
 from services.embed_service import error_embed, info_embed, success_embed, warning_embed
@@ -430,6 +432,8 @@ class CustomBuildConfirmView(SafeView):
                 self.confirm.disabled = True
         self.started = False
         self.approved_deletions = None
+        if clean_existing:
+            self.remove_item(self.impact)
         self.section = "overview"
         self.detail_page = 0
         self.add_item(PlanSectionSelect())
@@ -592,6 +596,10 @@ class CustomBuildConfirmView(SafeView):
             view=self,
         )
         self.stop()
+
+    @discord.ui.button(label="Access impact", style=discord.ButtonStyle.secondary, row=1)
+    async def impact(self, interaction, button):
+        await impact_report(interaction, self.approval)
 
     @discord.ui.button(label="Export JSON", emoji="📄", style=discord.ButtonStyle.secondary, row=1)
     async def export(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -1078,7 +1086,7 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
                 if not channel_name:
                     continue
 
-                styled_name = _styled_name(ch_data, font)
+                styled_name = layout_name("text", _styled_name(ch_data, font))
                 channel = next((c for c in guild.text_channels if c.id in remaining and c.name in (channel_name, styled_name) and c.category and c.category.name == _styled_name(cat, schema.get("category_font") or schema.get("font") or schema.get("name_font") or schema.get("name_style"))), None)
                 if not channel:
                     continue
@@ -1096,7 +1104,7 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
                 )
 
                 try:
-                    await channel.send(msg)
+                    await channel.send(msg, allowed_mentions=discord.AllowedMentions.none())
                     sent += 1
                 except discord.HTTPException:
                     failed += 1
@@ -1202,6 +1210,9 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
     @app_commands.choices(
         template=[
             app_commands.Choice(name="Minimal JSON example", value="blank"),
+            app_commands.Choice(name="Creator studio", value="creator"),
+            app_commands.Choice(name="Anime club", value="anime"),
+            app_commands.Choice(name="Esports", value="esports"),
             app_commands.Choice(name="Gaming Server", value="gaming"),
             app_commands.Choice(name="Community Server", value="community"),
             app_commands.Choice(name="Study Group", value="study"),
@@ -1348,47 +1359,54 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
 
         created_channel_ids: set[int] = set()
         structure_built = False
-        try:
-            security = self.bot.get_cog('Security')
-            journal = getattr(security, 'quarantine_service', None)
-            logs, role_map = await build_server(
-                guild, schema, progress_msg,
-                created_channel_ids=created_channel_ids,
-                clean_existing=clean_existing, safe_channel_id=safe_channel_id,
-                settings=builder_settings(self.bot), approval=approval, authorize=authorize,
-                actor_id=interaction.user.id, approved_deletions=approved_deletions,
-                quarantine=journal if isinstance(journal, QuarantineService) else None,
-            )
+        partial = False
+
+        async def finalize(role_map):
+            nonlocal structure_built, partial
             structure_built = True
             assign_logs: list[str] = []
             for role_data in schema.get("roles", []):
-                if "administrator" in role_data.get("permissions", []):
+                if _resolve_permissions(role_data.get("permissions", [])).administrator:
                     role = role_map.get(role_data.get("name", ""))
                     if role and isinstance(interaction.user, discord.Member) and can_assign_role(guild, role, actor=interaction.user):
                         try:
                             await interaction.user.add_roles(role, reason="Confirmed server build - owner role")
                             assign_logs.append(f"Assigned **{role.name}** to {interaction.user.mention}")
                         except discord.HTTPException:
+                            partial = True
                             assign_logs.append(f"Could not automatically assign **{role.name}**")
+                    elif role:
+                        partial = True
+                        assign_logs.append("Skipped Administrator assignment because the hierarchy changed.")
                     break
 
             auto_role_name = schema.get("auto_assign")
             auto_role = role_map.get(auto_role_name) if auto_role_name else None
             if auto_role:
-                if not can_assign_role(guild, auto_role, actor=interaction.user, automated=True):
-                    raise ValueError("Automatic role is no longer safe to assign.")
+                spec = next(r for r in schema["roles"] if r["name"] == auto_role_name)
+                approved = _resolve_permissions(spec.get("permissions", []))
+
+                def current_role():
+                    role = guild.get_role(auto_role.id)
+                    if (not authorize() or role is None or role.permissions != approved
+                            or not can_assign_role(guild, role, actor=interaction.user, automated=True)):
+                        raise ValueError("Automatic role or assignment authority changed.")
+                    return role
+
                 assigned = 0
                 missed = 0
                 for member in guild.members:
                     if (member.bot or member.id == interaction.user.id
                             or await has_quarantine_record(self.bot, member)):
                         continue
+                    role = current_role()
                     try:
-                        await member.add_roles(auto_role, reason="Confirmed server build - auto-assign")
+                        await member.add_roles(role, reason="Confirmed server build - auto-assign")
                         assigned += 1
                     except discord.HTTPException:
                         missed += 1
                 if missed:
+                    partial = True
                     assign_logs.append(f"Partial assignment: {missed} members could not receive the new role.")
                 if assigned:
                     assign_logs.append(f"Assigned **{auto_role.name}** to **{assigned}** existing members")
@@ -1399,12 +1417,27 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
             if sent:
                 assign_logs.append(f"Posted channel summaries in **{sent}** channels")
             if failed:
+                partial = True
                 assign_logs.append(f"Skipped/failed channel summaries in **{failed}** channels")
 
-            result = "\n".join(logs + assign_logs) or "The build completed without additional log messages."
+            return assign_logs, partial
+
+        try:
+            security = self.bot.get_cog('Security')
+            journal = getattr(security, 'quarantine_service', None)
+            logs, role_map = await build_server(
+                guild, schema, progress_msg,
+                created_channel_ids=created_channel_ids,
+                clean_existing=clean_existing, safe_channel_id=safe_channel_id,
+                finalize=finalize, settings=builder_settings(self.bot), approval=approval, authorize=authorize,
+                actor_id=interaction.user.id, approved_deletions=approved_deletions,
+                quarantine=journal if isinstance(journal, QuarantineService) else None,
+            )
+            result = "\n".join(logs) or "The build completed without additional log messages."
             if len(result) > 3900:
                 result = result[:3900] + "\n…"
-            em = success_embed(f"{build_label} complete", result)
+            em = (warning_embed(f"{build_label} partially completed", result) if partial
+                  else success_embed(f"{build_label} complete", result))
             em.add_field(name="Created roles", value=str(len(role_map)), inline=True)
             em.add_field(name="Plan categories", value=str(len(schema.get("categories", []))), inline=True)
             em.add_field(

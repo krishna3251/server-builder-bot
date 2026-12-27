@@ -1,7 +1,6 @@
 """Compare validated layouts against a detached guild snapshot. Never build actions."""
 from __future__ import annotations
 
-import json
 from collections import Counter
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -11,6 +10,7 @@ import discord
 from core.errors import ValidationError
 from engines.builder.schema import schema_validator
 from engines.guild.permission_engine import permission_engine
+from services.layout_names import layout_name, normalize_keys, resource_key
 from services.json_builder import _parse_colour, _resolve_permissions, _style_text, _styled_name
 from server_builder_plans.schema import _validate_schema
 
@@ -53,7 +53,11 @@ def _access(overwrites):
 
 def _access_changes(current, desired):
     changed = 0
-    for _, allow, deny in current ^ desired:
+    previous = {target: (allow, deny) for target, allow, deny in current}
+    for target, allow, deny in desired:
+        old_allow, old_deny = previous.pop(target, (0, 0))
+        changed |= (old_allow ^ allow) | (old_deny ^ deny)
+    for allow, deny in previous.values():
         changed |= allow | deny
     flags = [flag.replace("_", " ") for flag, enabled in discord.Permissions(changed) if enabled]
     return "access rules including " + ", ".join(flags[:4]) if flags else "access rules"
@@ -73,7 +77,7 @@ class Resource:
 def _channel_settings(channel):
     if channel.type == discord.ChannelType.voice:
         return (("bitrate", channel.bitrate), ("user limit", channel.user_limit))
-    if channel.type in (discord.ChannelType.text, discord.ChannelType.forum):
+    if channel.type in (discord.ChannelType.text, discord.ChannelType.forum, discord.ChannelType.news):
         return (("topic", channel.topic or ""), ("slowmode", channel.slowmode_delay),
                 ("NSFW", channel.nsfw))
     if channel.type == discord.ChannelType.stage_voice:
@@ -149,11 +153,15 @@ class _Comparison:
 
     def group(self, entries, group, font, *, parent=None, parent_key=None, inherited=None, roles=None):
         names = [e["name"].strip() if self.manager else _styled_name(e, font) for e in entries]
+        if group == "channel":
+            names = [layout_name(e.get("type", "text"), n) for e, n in zip(entries, names)]
         counts = Counter(n.casefold() for n in names)
-        for entry, name in zip(entries, names):
+        keys = [resource_key(e.get("type", "text") if group == "channel" else group, e["name"], parent_key)
+                for e in entries]
+        identities = Counter(keys)
+        for entry, name, key in zip(entries, names, keys):
             kind = entry.get("type", "text") if group == "channel" else group
             label = f"{kind} {name}" if not parent else f"{parent.label} / {kind} {name}"
-            key = json.dumps([kind, parent_key, entry["name"]])
             rules = {} if group == "role" else _rules(entry, roles or {})
             if group == "category" and self.snapshot.bot_id and (rules or not self.manager):
                 bot_rule = discord.PermissionOverwrite(view_channel=True, manage_channels=True)
@@ -162,7 +170,7 @@ class _Comparison:
                 rules[self.snapshot.bot_id] = bot_rule
             rules = permission_engine.merge_overwrites(inherited or {}, rules)
             settings = _settings(entry, kind, self.snapshot.bitrate_limit, self.manager)
-            finding = self.match(kind, name, label, key, parent, counts[name.casefold()],
+            finding = self.match(kind, name, label, key, parent, max(counts[name.casefold()], identities[key]),
                                  settings, _access(rules))
             if self.conflicted_roles.intersection(rules) and finding.status != Status.CONFLICT:
                 finding = Finding(Status.CONFLICT, label, "Access depends on a conflicting role.")
@@ -186,7 +194,7 @@ class _Comparison:
         ]
         self.claimed.update(r.id for r in candidates)
         if count > 1:
-            return conflict("Duplicate rendered name in this part of the plan.")
+            return conflict("Duplicate rendered name or saved key in this part of the plan.")
         saved = self.saved.get(key)
         if key in self.saved:
             current = self.by_id.get(saved) if type(saved) is int else None
@@ -257,7 +265,7 @@ def compare(snapshot: Snapshot, schema: dict, *, manager=False, saved_ids=None) 
         raise ValueError("Add at least one role or category.")
     if saved_ids is not None and not isinstance(saved_ids, dict):
         raise ValueError("Invalid saved resource mapping.")
-    diff = _Comparison(snapshot, saved_ids or {}, manager)
+    diff = _Comparison(snapshot, normalize_keys(saved_ids or {}), manager)
     diff.warnings.extend(schema_validator.check_security(schema))
     if manager and schema.get("auto_assign"):
         diff.warnings.append(f"Manager ignores the requested assignment of {schema['auto_assign']}.")
@@ -274,7 +282,7 @@ def compare(snapshot: Snapshot, schema: dict, *, manager=False, saved_ids=None) 
         if schema.get("auto_assign"):
             diff.warnings.append(f"Mass assignment of {schema['auto_assign']} to existing humans "
                                  "except the requester and quarantined members.")
-        if any("administrator" in role.get("permissions", []) for role in schema.get("roles", [])):
+        if any("administrator" in map(str.lower, role.get("permissions", [])) for role in schema.get("roles", [])):
             diff.warnings.append("Custom build attempts to give the requester the first Administrator role.")
 
     roles = {"@everyone": snapshot.guild_id}

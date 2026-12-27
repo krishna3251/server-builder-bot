@@ -149,11 +149,7 @@ class DamuEngine:
                         raise ValueError("The plan changed. Request a fresh preview.")
                     if not plan.actions:
                         return EngineResult.ok(plan.operation, "Already matches. No server changes.")
-                    await begin(settings, guild.id, [[a.type.value, a.target] for a in plan.actions])
-                    plan.approval.verify(guild, schema, state, context.user.id)
-                    if not context.user.guild_permissions.administrator:
-                        raise ValueError("Administrator access was revoked.")
-                    result = await self._execute(plan, context, delta.roles, settings)
+                    result = await self._execute(plan, context, delta.roles, settings, state)
                     if result.success and settings:
                         created = {}
                         for action in plan.actions:
@@ -179,12 +175,25 @@ class DamuEngine:
                 error_code="BUILD_UNAVAILABLE", build_id=plan.build_id,
             )
 
-    async def _execute(self, plan: BuildPlan, context: ExecutionContext, existing_roles=None, settings=None) -> EngineResult:
+    async def _execute(self, plan: BuildPlan, context: ExecutionContext, existing_roles=None,
+                       settings=None, state=None) -> EngineResult:
         valid, errors = await self.validate(plan, context)
         if not valid:
             return EngineResult.fail(plan.operation, "\n".join(errors), error_code="VALIDATION_FAILED", build_id=plan.build_id)
 
         guild = context.guild
+        if plan.approval:
+            schema = plan.metadata["schema"]
+
+            def verify():
+                plan.approval.verify(guild, schema, state, context.user.id)
+                if (context.is_cancelled() or not context.user.guild_permissions.administrator or
+                        plan.approved_actions != [action.to_dict() for action in plan.actions]):
+                    raise ValueError("The build or its authorization changed.")
+
+            verify()
+            await begin(settings, guild.id, [[a.type.value, a.target] for a in plan.actions])
+            verify()
         log_event("build_started", guild_id=guild.id, user_id=context.user.id, build_id=plan.build_id, operation=plan.operation)
         channel_engine, category_engine, role_engine = ChannelEngine(), CategoryEngine(), RoleEngine()
         categories: dict[str, discord.CategoryChannel] = {}

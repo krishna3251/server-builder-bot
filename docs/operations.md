@@ -77,6 +77,7 @@ This is an advisory snapshot of cached roles, categories and channels. It
 does not check thread history, effective access for each member, capacity
 or execution permissions. There is no Apply button. Confirmation runs the comparison again. Additive builds create missing
 resources, skip matches, and block conflicts or changes to existing settings.
+Use **Access impact** in a private preview to inspect proposed overrides and cached member IDs. Keep this download private. An incomplete member cache can omit candidates.
 Only recorded role IDs can be used for new channel access. A rename needs
 confirmation. Existing roles never trigger assignments. Changes to thread
 requests on existing channels require manual review.
@@ -110,7 +111,7 @@ See [COMMAND_AUDIT.md](../COMMAND_AUDIT.md) for the current command inventory an
 
 ### JSON examples and command recovery
 
-Use `/json_example` to browse and download examples, a format guide, paste validation, or an AI draft. `/json_validate` validates an uploaded file or JSON text without changing the server. `/server_json` exports the same canonical examples. The source-controlled copies live in [examples/](../examples/) with [the format guide](../examples/JSON_REFERENCE.md). AI plans receive schema validation and at most one repair request; building still uses administrator checks and confirmation unless you explicitly disable AI preview.
+Use `/json_example` to browse and download examples, a format guide, paste validation, or an AI draft. `/json_validate` validates an uploaded file or JSON text without changing the server. `/server_json` exports the same canonical examples. The source-controlled copies live in [examples/](../examples/) with [the format guide](../examples/JSON_REFERENCE.md). AI plans receive schema validation and at most one repair request; building still uses administrator checks and mandatory private confirmation.
 
 Commands acknowledge before slow work. Read-only results provide Refresh/Command guide/Close controls; existing specialized menus are retained. If commands are missing, inspect `/diagnostics`, hosting logs, intents, and permissions. Only the bot owner or configured DEV_IDS can run `/sync_commands` to retry global registration. Use slash commands; the `!` prefix is not an alias for them.
 

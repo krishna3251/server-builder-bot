@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -74,6 +75,9 @@ def restore_preview(snapshot, guild):
         raise ValueError("Snapshot belongs to another server.")
     current = capture(guild)
     live = {item["id"]: item for item in current["resources"]}
+    reserved = {item["id"] for item in snapshot["resources"]}
+    names = Counter((item["kind"], item["parent"], item["name"].casefold())
+                    for item in snapshot["resources"])
     mapping = {guild.id: guild.id}
     rows = []
     order = {"role": 0, "category": 1}
@@ -90,7 +94,8 @@ def restore_preview(snapshot, guild):
         else:
             matches = [r for r in live.values() if r["kind"] == old["kind"] and r["parent"] == parent
                        and r["name"].casefold() == old["name"].casefold()]
-            if len(matches) == 1 and not matches[0]["managed"]:
+            if (len(matches) == 1 and not matches[0]["managed"] and matches[0]["id"] not in reserved
+                    and names[old["kind"], old["parent"], old["name"].casefold()] == 1):
                 target = matches[0]
                 status = "review suggested replacement"
             else:

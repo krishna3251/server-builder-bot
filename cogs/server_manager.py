@@ -20,7 +20,7 @@ from core.models import Action, ActionType, BuildPlan, RiskLevel
 from core.result import format_preview_embed, format_result_embed
 from core.risk import assess_plan_risk
 from engines.builder.planner import builder_planner
-from services.layout_sync import builder_settings
+from services.layout_sync import builder_settings, impact_report
 from engines.guild.analyzer import ServerAnalysisReport, SuggestedFix, server_analyzer
 from engines.guild.category_engine import CategoryEngine
 from engines.guild.channel_engine import ChannelEngine
@@ -533,9 +533,15 @@ class ChangePreviewView(ManagerView):
         self.plan = plan
         self.plan.risk_level = assess_plan_risk(self.plan)
         self.busy = False
+        if not plan.approval:
+            self.remove_item(self.impact)
         if self.plan.risk_level == RiskLevel.CRITICAL:
             self.apply.label = "Confirm Administrator Grants"
             self.apply.style = discord.ButtonStyle.danger
+
+    @discord.ui.button(label="Access impact", style=discord.ButtonStyle.secondary, row=0)
+    async def impact(self, interaction, button):
+        await impact_report(interaction, self.plan.approval, manager=True)
 
     @discord.ui.button(label="Apply Changes", style=discord.ButtonStyle.success, emoji="✅", row=0)
     async def apply(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
