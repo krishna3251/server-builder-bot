@@ -108,7 +108,7 @@ class ButlerCog(commands.Cog, name="Server Butler"):
                 try:
                     await self.service.begin(guild)
                     policy = await self.service.policy(guild.id)
-                    health = await self.service.store.delivery_health(guild.id)
+                    health = await self.service.store.delivery_summary(guild.id)
                     missing = sum(guild.get_channel(identifier) is None for identifier in policy["exceptions"])
                     log.info("Butler startup guild=%s mode=%s cooldown=%ss exceptions=%s missing=%s delivery=%s",
                              guild.id, policy["mode"], policy["seconds"], len(policy["exceptions"]), missing, health)
@@ -379,9 +379,7 @@ class ButlerCog(commands.Cog, name="Server Butler"):
         if self.ready.is_set() and not self.ledger_ready:
             return await respond(interaction, self.service.last_error or "Butler ledger is unavailable.", ephemeral=True)
         policy = await self.service.policy(interaction.guild_id)
-        health = await self.service.store.delivery_health(interaction.guild_id)
-        deliveries = ", ".join(f"{status}/{reason or ('legacy unknown' if status == 'failed' else 'none')}: {total}"
-                               for status, reason, total in health) or "empty"
+        deliveries = await self.service.store.delivery_summary(interaction.guild_id)
         ids = policy["exceptions"]
         missing = [identifier for identifier in ids if interaction.guild.get_channel(identifier) is None]
         perms = (
@@ -395,7 +393,8 @@ class ButlerCog(commands.Cog, name="Server Butler"):
             f"Mass mentions: {policy['mode']} • one per user/server every {policy['seconds'] // 60} minutes.\n"
             f"Exempt channels: {', '.join(str(identifier) for identifier in ids[:10]) or 'none'}"
             f"{' … See /butler exception list.' if len(ids) > 10 else ''} • Missing here: {len(missing)}\n"
-            f"Delivery health: {deliveries[:520]}\n"
+            f"Delivery history: {deliveries[:500]}\n"
+            "Owners can check their inbox with `/maintenance delivery action:test`.\n"
             f"Privileged spam mode: {privileged_spam_mode()} (alert keeps messages).\n"
             f"Daily ledger: {settings.report_hour:02}:{settings.report_minute:02} {settings.timezone_name} for the previous day.\n"
             f"Retention: {settings.retention_days} days. First-start report: today's available data.\n"

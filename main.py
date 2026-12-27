@@ -6,7 +6,6 @@ import datetime
 import logging
 import os
 import pathlib
-from threading import Thread
 
 import discord
 from discord.ext import commands
@@ -14,10 +13,11 @@ from flask import Flask
 
 import config
 from core.startup import StartupManager, StartupState
+from core.startup.health_server import serve_health_app
 from utils.logger import setup_logging
 from services.error_service import respond_error, report_error
 
-# ── Keep-alive server for Render free tier ────────────────────────────────
+# Process and readiness probes for the bot host.
 _keep_alive_app = Flask(__name__)
 
 
@@ -40,12 +40,6 @@ def _startup_status():
     status = startup_manager.get_health_status()
     status.pop("last_error", None)
     return status
-
-
-def _run_keep_alive():
-    port = int(os.environ.get("PORT", 8080))
-    _keep_alive_app.run(host="0.0.0.0", port=port, use_reloader=False)
-
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -73,6 +67,7 @@ intents.members = True
 intents.presences = False
 intents.moderation = True
 intents.auto_moderation_execution = True
+# Membership metadata for Butler and moderation. No audio connection.
 intents.voice_states = True
 
 
@@ -183,7 +178,7 @@ async def on_app_command_error(
 async def main() -> None:
     token = config.normalize_token(config.DISCORD_TOKEN)
     config.validate_discord_token(token)
-    Thread(target=_run_keep_alive, daemon=True).start()
+    serve_health_app(_keep_alive_app, "0.0.0.0", int(os.environ.get("PORT", 8080)))
     try:
         await startup_manager.run(token)
         state = startup_manager.state

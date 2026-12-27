@@ -11,8 +11,9 @@ import uuid
 
 
 class ButlerStore:
-    def __init__(self, path, *, retention_days=30, clock=time.time):
+    def __init__(self, path, *, retention_days=30, clock=time.time, legacy_mode="delete"):
         self.path = Path(path)
+        self.legacy_mode = legacy_mode
         self.retention = retention_days * 86400
         self.clock = clock
         self.lock = asyncio.Lock()
@@ -24,10 +25,8 @@ class ButlerStore:
         conn = sqlite3.connect(self.path, timeout=2)
         conn.row_factory = sqlite3.Row
         try:
-            if (
-                not self.initialized
-                or conn.execute("PRAGMA user_version").fetchone()[0] < 3
-            ):
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if not self.initialized or version < 4:
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.executescript("""
                     CREATE TABLE IF NOT EXISTS guilds(id INTEGER PRIMARY KEY,name TEXT,first_seen REAL,last_seen REAL,audit_status TEXT DEFAULT 'not checked');
@@ -53,7 +52,14 @@ class ButlerStore:
                     if column.split()[0] not in fields:
                         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
                 conn.execute("CREATE TABLE IF NOT EXISTS antiping_policy(guild INTEGER PRIMARY KEY, data TEXT NOT NULL)")
-                conn.execute("PRAGMA user_version=3")
+                if version < 4:
+                    # Snapshot the old default once, before begin() records any new guild.
+                    # Never replace a saved mode, cooldown or exception list.
+                    conn.execute(
+                        "INSERT OR IGNORE INTO antiping_policy(guild,data) SELECT id,? FROM guilds",
+                        (json.dumps({"mode": self.legacy_mode}),),
+                    )
+                    conn.execute("PRAGMA user_version=4")
                 conn.commit()
                 self.initialized = True
         except BaseException:
@@ -585,10 +591,11 @@ class ButlerStore:
             ).rowcount
         )
 
-    async def delivered(self, key):
+    async def delivered(self, key, *, summary_only=False):
         await self.run(
             lambda conn: conn.execute(
-                "UPDATE outbox SET status='sent',sent=?,failure=NULL WHERE id=?", (self.clock(), key)
+                "UPDATE outbox SET status='sent',sent=?,failure=? WHERE id=?",
+                (self.clock(), "summary_only" if summary_only else None, key)
             ).rowcount
         )
 
@@ -625,18 +632,45 @@ class ButlerStore:
             )
         ])
 
+    async def delivery_summary(self, guild):
+        """Group retained rows by enqueue time. Pending work always stays visible."""
+        cutoff = self.clock() - 86400
+
+        def work(conn):
+            rows = conn.execute(
+                """SELECT status, failure, created >= ? AS recent, COUNT(*) AS total
+                   FROM outbox WHERE guild=? GROUP BY status, failure, recent
+                   ORDER BY status, failure""", (cutoff, guild))
+            pending = older_failures = 0
+            recent = []
+            for row in rows:
+                status, failure, fresh, total = row
+                if status == "pending":
+                    pending += total
+                elif fresh:
+                    reason = failure or ("legacy_unknown" if status == "failed" else "")
+                    recent.append(f"{status}{'/' + reason if reason else ''}={total}")
+                elif status == "failed":
+                    older_failures += total
+            return (f"pending={pending} | queued in last 24h: {', '.join(recent) or 'no completed jobs'}"
+                    f" | older failures={older_failures}")
+
+        return await self.run(work)
+
     async def owner_report_deliveries(self, guild, recipient):
         def work(conn):
             last_sent = conn.execute(
-                "SELECT MAX(sent) FROM outbox WHERE guild=? AND recipient=? AND kind IN ('initial','daily') AND status='sent'",
+                """SELECT sent, failure FROM outbox WHERE guild=? AND recipient=?
+                   AND kind IN ('initial','daily') AND status='sent' AND sent IS NOT NULL
+                   ORDER BY sent DESC, id DESC LIMIT 1""",
                 (guild, recipient),
-            ).fetchone()[0]
+            ).fetchone()
             failed = [dict(row) for row in conn.execute(
                 """SELECT id,payload,failure,created FROM outbox
                    WHERE guild=? AND recipient=? AND kind IN ('initial','daily') AND status='failed'
                    ORDER BY created DESC LIMIT 5""", (guild, recipient),
             )]
-            return last_sent, failed
+            return dict(last_sent) if last_sent else None, failed
 
         return await self.run(work)
 

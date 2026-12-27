@@ -95,7 +95,7 @@ AUTOMOD_FILE: str = f"{DATA_DIR}/automod/offenses.json"
 
 # ── Bot Meta ──────────────────────────────────────────────────────────────
 BOT_NAME: str = "ServerBot"
-BOT_VERSION: str = "2.3.0"
+BOT_VERSION: str = "2.4.0-rc.1"
 BOT_COLOR: int = 0x5865F2       # blurple
 
 # Public creator credit, shown in the dynamic application description/presence.

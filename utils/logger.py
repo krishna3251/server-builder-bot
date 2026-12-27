@@ -27,6 +27,17 @@ class ColouredFormatter(logging.Formatter):
         return super().format(record)
 
 
+def keep_client_log(record: logging.LogRecord) -> bool:
+    """discord.py probes optional audio libraries even for bots that never join calls."""
+    return not (
+        record.name == "discord.client" and record.levelno == logging.WARNING
+        and record.getMessage() in {
+            "PyNaCl is not installed, voice will NOT be supported",
+            "davey is not installed, voice will NOT be supported",
+        }
+    )
+
+
 def setup_logging() -> None:
     """Configure root logger with console + rotating file handlers."""
     os.makedirs("logs", exist_ok=True)
@@ -58,6 +69,8 @@ def setup_logging() -> None:
     err_file.setLevel(logging.ERROR)
     err_file.setFormatter(logging.Formatter(fmt, datefmt=datefmt))
     root.addHandler(err_file)
+
+    logging.getLogger("discord.client").addFilter(keep_client_log)
 
     # Suppress noisy discord.py HTTP debug logs
     logging.getLogger("discord.http").setLevel(logging.WARNING)

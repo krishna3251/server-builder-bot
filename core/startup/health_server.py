@@ -11,7 +11,8 @@ import os
 from threading import Thread
 from typing import TYPE_CHECKING
 
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify
+from waitress import create_server
 
 if TYPE_CHECKING:
     from core.startup.manager import StartupManager
@@ -90,10 +91,24 @@ def create_health_app(manager: StartupManager | None = None) -> Flask:
         """Internal diagnostic health status model (zero secret exposure)."""
         mgr: StartupManager | None = getattr(app, "startup_manager", None)
         if mgr:
-            return jsonify(mgr.get_health_status()), 200
+            status = dict(mgr.get_health_status())
+            status.pop("last_error", None)
+            return jsonify(status), 200
         return jsonify({"status": "uninitialized"}), 200
 
     return app
+
+
+def serve_health_app(app: Flask, host: str, port: int) -> Thread:
+    """Bind before launching the bot so an occupied health port fails visibly."""
+    server = create_server(
+        app, host=host, port=port, threads=2, connection_limit=64,
+        channel_timeout=30, max_request_body_size=8192, max_request_header_size=16384,
+    )
+    thread = Thread(target=server.run, name="damu-health-server", daemon=True)
+    thread.start()
+    log.info("Health server listening on %s:%d (/health, /ready, /status)", host, port)
+    return thread
 
 
 def start_health_server(
@@ -105,14 +120,4 @@ def start_health_server(
     app = create_health_app(manager)
     actual_port = port if port is not None else int(os.environ.get("PORT", 8080))
 
-    # Suppress werkzeug access logs during continuous health pings
-    logging.getLogger("werkzeug").setLevel(logging.WARNING)
-
-    server_thread = Thread(
-        target=lambda: app.run(host=host, port=actual_port, use_reloader=False, threaded=True),
-        name="damu-health-server",
-        daemon=True,
-    )
-    server_thread.start()
-    log.info("[STARTUP] Health server listening on %s:%d (/health, /ready, /status)", host, actual_port)
-    return app, server_thread
+    return app, serve_health_app(app, host, actual_port)
