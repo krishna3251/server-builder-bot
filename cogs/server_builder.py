@@ -7,7 +7,7 @@ from asyncio import TimeoutError
 from utils.interactions import acknowledged, respond, defer_response
 
 import json
-from services.layout_sync import Approval, builder_settings, project
+from services.layout_sync import Approval, builder_settings, impact_report, project
 from services.structural_history import deletion_list
 import logging
 
@@ -430,6 +430,8 @@ class CustomBuildConfirmView(SafeView):
                 self.confirm.disabled = True
         self.started = False
         self.approved_deletions = None
+        if clean_existing:
+            self.remove_item(self.impact)
         self.section = "overview"
         self.detail_page = 0
         self.add_item(PlanSectionSelect())
@@ -592,6 +594,10 @@ class CustomBuildConfirmView(SafeView):
             view=self,
         )
         self.stop()
+
+    @discord.ui.button(label="Access impact", style=discord.ButtonStyle.secondary, row=1)
+    async def impact(self, interaction, button):
+        await impact_report(interaction, self.approval)
 
     @discord.ui.button(label="Export JSON", emoji="📄", style=discord.ButtonStyle.secondary, row=1)
     async def export(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -1202,6 +1208,9 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
     @app_commands.choices(
         template=[
             app_commands.Choice(name="Minimal JSON example", value="blank"),
+            app_commands.Choice(name="Creator studio", value="creator"),
+            app_commands.Choice(name="Anime club", value="anime"),
+            app_commands.Choice(name="Esports", value="esports"),
             app_commands.Choice(name="Gaming Server", value="gaming"),
             app_commands.Choice(name="Community Server", value="community"),
             app_commands.Choice(name="Study Group", value="study"),

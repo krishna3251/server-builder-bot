@@ -364,7 +364,7 @@ async def build_server(
     lock = quarantine.lock if quarantine is not None else nullcontext()
     from services.builder_storage import shared_reservation
     async def apply_structure():
-        from services.layout_sync import project, completed_state, check_quarantine
+        from services.layout_sync import project, completed_state, check_quarantine, supported_fields
         from services.structural_history import History, begin, deletion_list, require_review
         state = settings.get(guild.id) if settings else {}
         require_review(state)
@@ -400,6 +400,7 @@ async def build_server(
                 operations.extend(["create thread", channel["name"], thread["name"]]
                                   for thread in channel.get("threads", []))
         if clean_existing:
+            supported_fields(schema)
             if not schema.get("roles") and not schema.get("categories"):
                 raise ValueError("Cleanup requires a nonempty layout.")
             if not settings or not approval or not authorize or not quarantine:

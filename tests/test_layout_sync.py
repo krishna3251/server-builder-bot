@@ -126,3 +126,34 @@ class SyncTests(unittest.IsolatedAsyncioTestCase):
             reduced = reduced_permissions(schema)
             self.assertEqual(schema_validator.check_security(reduced), [])
             self.assertTrue(schema_validator.check_security(schema))
+
+    async def test_impact_export_is_actor_bound_and_excludes_quarantine(self):
+        import json
+        from services.layout_sync import impact_report
+        from services.quarantine_service import QuarantineService
+        interaction = FakeInteraction()
+        interaction.guild = self.guild
+        interaction.user = self.actor
+        self.guild.chunked = True
+        self.guild.filesize_limit = 4096
+        self.guild.members = [SimpleNamespace(id=i, bot=i == 2) for i in range(1, 5)]
+        journal = QuarantineService(self.settings.filename.parent / "quarantine.json")
+        journal.state = {"10": {"members": {"3": {}}}}
+        security = SimpleNamespace(quarantine_service=journal)
+        interaction.client = SimpleNamespace(get_cog=lambda name: security if name == "Security"
+                                             else SimpleNamespace(settings=self.settings))
+        approval = Approval.capture(self.guild, self.plan, {}, 1)
+        await impact_report(interaction, approval)
+        interaction.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        file = interaction.edit_original_response.await_args.kwargs["attachments"][0]
+        self.assertEqual(json.loads(file.fp.read())["new_role_candidates"], {"Member": ["4"]})
+        interaction.user.id = 99
+        await impact_report(interaction, approval)
+        self.assertNotIn("attachments", interaction.edit_original_response.await_args.kwargs)
+        self.guild.create_role.assert_not_awaited()
+
+    async def test_unsupported_settings_are_never_silently_ignored(self):
+        self.plan["categories"][0]["channels"][1]["topic"] = "ignored voice topic"
+        with self.assertRaisesRegex(ValueError, "topic"):
+            await build_server(self.guild, self.plan)
+        self.guild.create_role.assert_not_awaited()
