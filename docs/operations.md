@@ -59,6 +59,26 @@ data/                # Runtime data (JSON storage)
 - `/diagnostics`: administrator-only module status, configuration checks, server permissions, and recent error references.
 - Buttons and modals report unexpected errors privately with a reference ID. Operators can look up that ID in `logs/error.log` or hosting logs.
 
+### Compare a layout privately
+
+Administrators can run `/server_diff template:minimal`, paste a plan in
+`json_text`, or attach a UTF-8 `.json` file up to 256 KB in `json_file`.
+Omit all three to compare this server's last saved custom build. Set
+`manager:true` for the manager's plain names and forum/stage support.
+Use Previous, Next or Download report within five minutes.
+
+Keep means the compared settings match. Create means missing. Review change
+flags differences such as permissions or a rename. Conflict means the bot
+cannot safely suggest a match. Unrelated resources stay outside the plan.
+A missing category must be created before its children. Existing installations
+usually have no saved resource IDs, so name matches are suggestions only.
+
+This is an advisory snapshot of cached roles, categories and channels. It
+does not check thread history, effective access for each member, capacity
+or execution permissions. There is no Apply button. Existing build commands
+can still create duplicates, assign roles or delete unrelated content when
+cleanup is enabled. A matching report does not make a rebuild safe.
+
 ## Operations and validation
 
 Run these commands from the repository root. For the DAMU settings import, see the [migration guide](../DAMU_MIGRATION.md).

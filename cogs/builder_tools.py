@@ -14,6 +14,9 @@ import config
 from cogs.server_builder import CustomBuildConfirmView
 from engines.guild.permission_engine import permission_engine
 from services.embed_service import error_embed, info_embed
+from server_builder_plans import MAX_PLAN_BYTES
+from services.error_service import SafeView
+from services.server_diff import Snapshot, Status, compare
 from services.guild_settings import GuildSettings
 from services.json_builder import _resolve_permissions, _styled_name, preflight_build
 from services.template_service import example_plan, parse_plan, read_plan_attachment
@@ -80,6 +83,67 @@ def compare_permissions(guild: discord.Guild, schema: dict) -> list[str]:
             explicit = expected_overwrites(channel_data.get("permission_overwrites", []))
             check_channel(matches[0], permission_engine.merge_overwrites(inherited, explicit))
     return issues
+
+
+def _diff_admin(interaction):
+    return (interaction.guild is not None and interaction.permissions.administrator
+            and interaction.user.guild_permissions.administrator)
+
+
+class DiffView(SafeView):
+    """Only the requesting administrator can page through or export this snapshot."""
+
+    def __init__(self, interaction, report, manager):
+        super().__init__(timeout=300)
+        self.owner_id = interaction.user.id
+        self.guild_id = interaction.guild_id
+        self.index = 0
+        counts = report.counts
+        mode = "Manager" if manager else "Custom"
+        self.header = (
+            f"{mode} · Advisory only. Current builds can still create duplicates. "
+            "Name matches never authorize access or assignment.\n"
+            + " · ".join(f"{s.value} {counts[s]}" for s in Status)
+        )
+        lines = [f"Warning — {w}" for w in report.warnings]
+        lines.extend(f"{f.status.value} — {f.label} — {f.reason}" for f in report.findings)
+        lines = [" ".join(line.split()).encode("utf-8", "replace").decode() for line in lines]
+        self.download_text = "\n".join([self.header, *lines])
+        self.pages = [""]
+        for line in lines:
+            safe = discord.utils.escape_mentions(discord.utils.escape_markdown(line))
+            if len(self.pages[-1]) + len(safe) > 1650:
+                self.pages.append("")
+            self.pages[-1] += safe + "\n"
+
+    async def interaction_check(self, interaction):
+        if (interaction.guild_id == self.guild_id and interaction.user.id == self.owner_id
+                and _diff_admin(interaction)):
+            return True
+        await interaction.response.send_message("Only the requesting administrator can use this report.",
+                                                ephemeral=True)
+        return False
+
+    def embed(self):
+        self.previous.disabled = self.index == 0
+        self.next_page.disabled = self.index == len(self.pages) - 1
+        embed = discord.Embed(title="Server comparison", description=self.header + "\n\n" + self.pages[self.index])
+        return embed.set_footer(text=f"Page {self.index + 1} of {len(self.pages)}")
+
+    @discord.ui.button(label="Previous")
+    async def previous(self, interaction, button):
+        self.index = max(0, self.index - 1)
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    @discord.ui.button(label="Next")
+    async def next_page(self, interaction, button):
+        self.index = min(len(self.pages) - 1, self.index + 1)
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    @discord.ui.button(label="Download report", style=discord.ButtonStyle.primary)
+    async def download(self, interaction, button):
+        file = discord.File(io.BytesIO(self.download_text.encode()), filename="server-diff.txt")
+        await interaction.response.send_message(file=file, ephemeral=True)
 
 
 class BuilderTools(commands.Cog, name="Builder Tools"):
@@ -154,6 +218,46 @@ class BuilderTools(commands.Cog, name="Builder Tools"):
             delegate_check=self.can_delegate,
         )
         view.message = await respond(interaction, embed=view.review_embed(), view=view)
+
+    @app_commands.command(name="server_diff", description="Privately compare a plan or the last build without changing the server.")
+    @app_commands.choices(template=TEMPLATE_CHOICES)
+    @app_commands.describe(manager="Use manager rules for plain names, forums and stages.")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.checks.has_permissions(administrator=True)
+    @acknowledged(ephemeral=True)
+    async def server_diff(self, interaction: discord.Interaction, template: app_commands.Choice[str] | None = None,
+                          json_text: str | None = None, json_file: discord.Attachment | None = None,
+                          manager: bool = False) -> None:
+        if not _diff_admin(interaction):
+            return await respond(interaction, "Server administrators only.", ephemeral=True)
+        if sum(item is not None for item in (template, json_text, json_file)) > 1:
+            return await respond(interaction, "Choose one template, pasted plan, or file.", ephemeral=True)
+        settings = self.settings.get(interaction.guild_id)
+        try:
+            if json_file is not None:
+                if not manager:
+                    schema = await read_plan_attachment(json_file)
+                else:
+                    if not json_file.filename.lower().endswith(".json") or json_file.size > MAX_PLAN_BYTES:
+                        raise ValueError("Upload a .json file up to 256 KB.")
+                    schema = json.loads((await json_file.read()).decode("utf-8-sig"))
+            elif json_text is not None:
+                schema = json.loads(json_text) if manager else parse_plan(json_text)
+            elif template is not None:
+                schema = example_plan(template.value)
+            else:
+                schema = settings.get("last_build")
+                if schema is None:
+                    return await respond(interaction, "No saved build here. Choose a template or provide JSON.",
+                                         ephemeral=True)
+            report = compare(Snapshot.capture(interaction.guild), schema, manager=manager,
+                             saved_ids=settings.get("resource_ids"))
+        except (ValueError, RecursionError, discord.HTTPException):
+            return await respond(interaction, "Could not compare this plan. Check the JSON, file size and builder type.",
+                                 ephemeral=True)
+        view = DiffView(interaction, report, manager)
+        await respond(interaction, embed=view.embed(), view=view, ephemeral=True)
 
     @app_commands.command(name="perm_sync_check", description="Compare server roles and channel permissions with a JSON plan.")
     @app_commands.choices(template=TEMPLATE_CHOICES)
