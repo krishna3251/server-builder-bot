@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "server-builder-plans"
+version = "0.1.0"
+description = "Validate Discord server templates offline using Server Builder Bot's rules"
+readme = "server_builder_plans/README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = ["discord.py>=2.6.0,<3.0"]
+
+[project.urls]
+Repository = "https://github.com/krishna3251/server-builder-bot"
+
+[project.scripts]
+server-plan = "server_builder_plans.__main__:main"
+
+[tool.setuptools]
+packages = ["server_builder_plans"]

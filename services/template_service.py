@@ -4,7 +4,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
-from services.json_builder import _validate_schema
+from server_builder_plans import MAX_PLAN_BYTES, parse_plan
+from server_builder_plans.schema import _validate_schema
 
 REFERENCE = '''# Server JSON reference
 
@@ -42,23 +43,6 @@ validation does not guarantee a good design or replace permission review.
 '''
 
 
-def parse_plan(raw: str) -> dict:
-    text = raw.strip().lstrip('\ufeff')
-    if text.startswith('```'):
-        lines = text.splitlines()
-        if len(lines) < 3 or lines[-1].strip() != '```':
-            raise ValueError('Close the JSON code block before submitting it.')
-        text = '\n'.join(lines[1:-1])
-    try:
-        schema = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f'Invalid JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}.') from None
-    _validate_schema(schema)
-    if not schema.get('roles') and not schema.get('categories'):
-        raise ValueError('Add at least one role or category.')
-    return schema
-
-
 def example_plan(kind='minimal') -> dict:
     if kind in ('gaming', 'community', 'study', 'business'):
         from cogs.server_builder import TEMPLATES
@@ -90,7 +74,7 @@ def example_plan(kind='minimal') -> dict:
 async def read_plan_attachment(attachment) -> dict:
     if not attachment.filename.lower().endswith('.json'):
         raise ValueError('Upload a .json file.')
-    if attachment.size > 256_000:
+    if attachment.size > MAX_PLAN_BYTES:
         raise ValueError('JSON uploads must be smaller than 256 KB.')
     try:
         raw = (await attachment.read()).decode('utf-8-sig')
