@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 
 import discord
@@ -29,6 +29,7 @@ class Finding:
     label: str
     reason: str
     resource_id: int | None = None
+    key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -165,6 +166,7 @@ class _Comparison:
                                  settings, _access(rules))
             if self.conflicted_roles.intersection(rules) and finding.status != Status.CONFLICT:
                 finding = Finding(Status.CONFLICT, label, "Access depends on a conflicting role.")
+            finding = replace(finding, key=key)
             self.findings.append(finding)
             yield entry, finding, rules
 
@@ -216,7 +218,9 @@ class _Comparison:
         if kind == "role":
             permissions = discord.Permissions(dict(current.settings)["permissions"])
             elevated = permission_engine.check_dangerous_permissions(permissions)
-            if elevated:
+            if elevated and saved and permissions.value == settings["permissions"]:
+                self.warnings.append(f"{label} retains elevated permissions. No roles will be reassigned.")
+            elif elevated:
                 return conflict("Existing role has elevated permissions: " + ", ".join(elevated))
         changes = [key for key, value in current.settings if settings[key] != value]
         if name != current.name:

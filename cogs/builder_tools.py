@@ -18,7 +18,7 @@ from server_builder_plans import MAX_PLAN_BYTES
 from services.error_service import SafeView
 from services.server_diff import Snapshot, Status, compare
 from services.guild_settings import GuildSettings
-from services.json_builder import _resolve_permissions, _styled_name, preflight_build
+from services.json_builder import _resolve_permissions, _styled_name
 from services.template_service import example_plan, parse_plan, read_plan_attachment
 from utils.interactions import acknowledged, respond
 
@@ -101,7 +101,7 @@ class DiffView(SafeView):
         counts = report.counts
         mode = "Manager" if manager else "Custom"
         self.header = (
-            f"{mode} · Advisory only. Current builds can still create duplicates. "
+            f"{mode} · Advisory snapshot. Confirm additions in the builder. "
             "Name matches never authorize access or assignment.\n"
             + " · ".join(f"{s.value} {counts[s]}" for s in Status)
         )
@@ -210,11 +210,10 @@ class BuilderTools(commands.Cog, name="Builder Tools"):
             schema = parse_plan(json_text)
             if not interaction.user.guild_permissions.administrator and not self.can_delegate(guild, interaction.user, schema):
                 return await respond(interaction, "Administrator permission is required. Approved delegates can submit plans that only add categories and empty channels.")
-            preflight_build(guild, schema)
         except ValueError as error:
             return await respond(interaction, embed=error_embed("Review your JSON", str(error)[:2000]))
         view = CustomBuildConfirmView(
-            builder, schema, owner_id=interaction.user.id, command_channel_id=interaction.channel_id,
+            builder, schema, guild=interaction.guild, owner_id=interaction.user.id, command_channel_id=interaction.channel_id,
             delegate_check=self.can_delegate,
         )
         view.message = await respond(interaction, embed=view.review_embed(), view=view)

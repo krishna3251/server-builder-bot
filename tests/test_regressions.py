@@ -188,9 +188,11 @@ class UITests(unittest.IsolatedAsyncioTestCase):
         return interaction
 
     async def test_preview_ownership_permissions_and_double_submit(self):
-        cog = SimpleNamespace(_execute_custom_build=AsyncMock())
-        view = CustomBuildConfirmView(cog, TEMPLATES['gaming'], owner_id=1, command_channel_id=10)
+        cog = SimpleNamespace(_execute_custom_build=AsyncMock(), bot=MagicMock())
         interaction = self.interaction(admin=False)
+        interaction.guild.bitrate_limit = 96000
+        cog.bot.get_cog.return_value.settings.get.return_value = {}
+        view = CustomBuildConfirmView(cog, TEMPLATES['gaming'], guild=interaction.guild, owner_id=1, command_channel_id=10)
         self.assertFalse(await view.interaction_check(interaction))
         interaction.user.guild_permissions.administrator = True
         interaction.user.id = 2
@@ -207,7 +209,8 @@ class UITests(unittest.IsolatedAsyncioTestCase):
             {'name': str(i) + 'x' * 90, 'channels': [{'name': 'x' * 100} for _ in range(5)]} for i in range(20)
         ]}
         cog = ServerBuilderCog(MagicMock())
-        view = CustomBuildConfirmView(cog, schema, owner_id=1, command_channel_id=10)
+        cog.bot.get_cog.return_value.settings.get.return_value = {}
+        view = CustomBuildConfirmView(cog, schema, guild=MagicMock(), owner_id=1, command_channel_id=10)
         for section in ('overview', 'channels', 'roles'):
             view.section = section
             for page in range(view.detail_page_count):

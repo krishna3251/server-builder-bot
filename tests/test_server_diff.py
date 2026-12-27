@@ -9,7 +9,7 @@ import discord
 
 from cogs.builder_tools import BuilderTools
 from services.server_diff import Snapshot, Status, compare
-from services.json_builder import build_server
+from services.json_builder import build_server, _build_server_unlocked
 from services.template_service import parse_plan
 
 
@@ -47,13 +47,16 @@ def fake_guild():
 
 
 class RepeatedBuildTests(unittest.IsolatedAsyncioTestCase):
-    async def test_current_custom_build_duplicates_minimal_layout(self):
-        # Characterization only. PR 2 should require zero writes on the second run.
+    async def test_replay_has_no_writes(self):
         guild = fake_guild()
-        for count in (1, 2):
-            await build_server(guild, minimal())
-            self.assertEqual([r.name for r in guild.roles], ["Member"] * count)
-            self.assertEqual([c.name for c in guild.channels], ["COMMUNITY", "general", "Lounge"] * count)
+        await build_server(guild, minimal())
+        guild.reset_mock()
+        logs, roles = await build_server(guild, minimal())
+        self.assertIn("No server changes", logs[0])
+        self.assertFalse(roles)
+        self.assertEqual(guild.method_calls, [])
+        self.assertEqual([r.name for r in guild.roles], ["Member"])
+        self.assertEqual([c.name for c in guild.channels], ["COMMUNITY", "general", "Lounge"])
 
 
 class ComparisonTests(unittest.IsolatedAsyncioTestCase):
@@ -80,7 +83,7 @@ class ComparisonTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.report().counts, {Status.KEEP: 3, Status.CREATE: 1, Status.UNRELATED: 2})
 
     async def test_duplicate_build_is_ambiguous_including_children(self):
-        await build_server(self.guild, self.plan)
+        await _build_server_unlocked(self.guild, self.plan)
         self.assertEqual(self.report().counts[Status.CONFLICT], 4)
 
     async def test_incompatible_channel_and_duplicate_names(self):
