@@ -100,3 +100,5 @@ BOT_COLOR: int = 0x5865F2       # blurple
 
 # Public creator credit, shown in the dynamic application description/presence.
 BOT_CREATOR_NAME: str = os.getenv("BOT_CREATOR_NAME", "luffyanna").strip()[:80] or "luffyanna"
+
+BUILDER_DATABASE_URL = os.getenv("BUILDER_DATABASE_URL", "").strip()

@@ -21,6 +21,7 @@ from server_builder_plans import MAX_PLAN_BYTES
 from services.error_service import SafeView
 from services.server_diff import Snapshot, Status, compare
 from services.guild_settings import GuildSettings
+from services.builder_storage import DatabaseSettings, shared_reservation
 from services.json_builder import _resolve_permissions, _styled_name
 from services.template_service import example_plan, parse_plan, read_plan_attachment
 from utils.interactions import acknowledged, respond
@@ -153,7 +154,9 @@ class DiffView(SafeView):
 class BuilderTools(commands.Cog, name="Builder Tools"):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        self.settings = GuildSettings(str(Path(config.DATA_DIR) / "builder_tools.json"))
+        filename = str(Path(config.DATA_DIR) / "builder_tools.json")
+        self.settings = (DatabaseSettings(filename, config.BUILDER_DATABASE_URL)
+                         if config.BUILDER_DATABASE_URL else GuildSettings(filename))
         self.delegate_lock = asyncio.Lock()
 
     async def cog_load(self) -> None:
@@ -235,7 +238,7 @@ class BuilderTools(commands.Cog, name="Builder Tools"):
         guild = interaction.guild
         history = History(self.settings.filename.parent, guild.id)
         try:
-            async with build_session(guild.id):
+            async with build_session(guild.id), shared_reservation(self.settings, guild.id):
                 state = self.settings.get(guild.id)
                 if action == "save":
                     saved = await history.save(guild)
