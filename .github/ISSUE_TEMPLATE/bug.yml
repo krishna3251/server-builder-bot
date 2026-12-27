@@ -1,0 +1,24 @@
+name: Bug report
+description: Report a reproducible problem with a command, template or installation
+body:
+  - type: markdown
+    attributes:
+      value: Use SECURITY.md for security concerns. Remove credentials, IDs and member data.
+  - type: input
+    id: version
+    attributes:
+      label: Commit or version, Python version and operating system
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce with synthetic data
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and observed results
+    validations:
+      required: true

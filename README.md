@@ -1,178 +1,97 @@
 # Server Builder Bot
 
-A full-featured Discord bot built with **discord.py 2.x** featuring:
+[![Python CI](https://github.com/krishna3251/server-builder-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/krishna3251/server-builder-bot/actions/workflows/ci.yml)
+[MIT license](LICENSE) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [Operator guide](docs/operations.md)
 
-- **AI Chat** — OpenRouter-powered AI assistant with per-user memory and persona switching
-- **Server Builder** — Generate server layouts from templates or AI-generated JSON schemas
-- **Ticket System** — Production-grade support ticket system with persistent buttons, blacklist, auto-delete, and staff notifications
-- **Economy** — Coin-based economy with daily rewards, work, shop, and leaderboards
-- **Leveling** — Message XP, level-up notifications, `/rank` progress and the server's `/xp_leaderboard`
-- **Moderation** — Kick, ban, mute, warn, clear, lock/unlock, slowmode
-- **Analytics** — Track messages, commands, and member activity
-- **Utility** — Ping, server/user info, polls, reminders, and more
-- **Community tools** — Welcome cards, auto roles, rules, and persistent verification
-- **Server Manager** — Interactive resource management, permission comparisons, and diagnostics
+Design a Discord server as a JSON file. Check the layout on your computer,
+review permissions in Discord, then confirm the build. You can start from a
+template, write your own, or ask the bot for an AI draft.
 
-See [DAMU feature comparison and settings import](DAMU_MIGRATION.md) for the added commands and the hosting cutover.
+## Try a layout without a Discord account
 
-## Setup
+Use Python 3.10 or later. In a terminal, run
 
-1. Clone the repo
-2. Install dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
-3. Create a `.env` file with your tokens:
-   ```env
-   DISCORD_TOKEN=your_bot_token
-   OPENROUTER_API_KEY=your_openrouter_key
-   MONGO_URI=mongodb+srv://your_mongodb_connection
-   ```
-4. Run the bot:
-   ```bash
-   python main.py
-   ```
-   Or use `start_bot.bat` on Windows.
-
-## Admin and owner spam protection
-
-Privileged Spam Guard tracks repeated text, actual mass mentions and rapid message bursts from the server owner and administrators. It uses **alert-only** mode by default. Set `PRIVILEGED_SPAM_MODE=delete` to opt into removal or `off` to disable it. The guard honors Butler channel exceptions and the baseline `AUTO_MOD_TRUSTED_CHANNEL_IDS` list. The alert includes incident counts and IDs, with a one-minute per-account throttle.
-
-### Discord AutoMod exceptions
-
-- Run `/automod exception`, select the Discord AutoMod rule, then choose exempt roles or channels. Use **Switch to Remove** to undo an exemption. The panel shows which rules are enabled and which have a timeout action.
-- To use mentions directly, pass the `rule` plus a `role` or `channel` to `/automod exception`. Use `remove: True` to remove those entries. A role or channel exemption applies to the selected rule. Add it to each rule that needs it.
-- Run `/automod recent-timeouts member: @member` to check up to five matching entries from Discord's recent audit logs. The result identifies the native rule or the account that applied the timeout, with the reason when recorded. Match the rule that acted before changing exceptions.
-
-Both the moderator and bot need **Manage Server** for exception settings and **Moderate Members** to change a timeout rule. The timeout lookup requires the moderator and bot to have **View Audit Log**. Server Builder's privileged spam guard defaults to alert-only; Butler applies the same cooldown to all accounts. Timeout actions can come from Discord AutoMod, the bot's manual or warning-based moderation commands, or another app with the required permissions.
-
-## Requirements
-
-- Python 3.10+
-- discord.py >= 2.6.0, < 3.0
-- See [requirements.txt](requirements.txt) for full list
-
-## Project Structure
-
-```
-main.py              # Entry point
-config.py            # Configuration from .env
-cogs/                # All bot modules (slash commands)
-  ai.py              # AI chat commands
-  analytics.py       # Server analytics
-  economy.py         # Economy system
-  leveling.py        # XP & leveling
-  moderation.py      # Moderation commands
-  server_builder.py  # Server template builder
-  ticket_system.py   # Advanced ticket system
-  _tickets_old.py    # Archived; not loaded
-  utility.py         # Utility commands
-services/            # Business logic layer
-  ai_service.py      # OpenRouter API integration
-  economy_service.py # Economy data management
-  embed_service.py   # Consistent embed factory
-  json_builder.py    # Server schema builder
-  level_service.py   # XP/level calculations
-  permission_service.py # Permission helpers
-  ticket_service.py  # Ticket data management
-utils/               # Shared utilities
-  decorators.py      # Slash command check decorators
-  helpers.py         # General helper functions
-  logger.py          # Logging setup
-  paginator.py       # Embed pagination view
-data/                # Runtime data (JSON storage)
+```sh
+git clone https://github.com/krishna3251/server-builder-bot.git
+cd server-builder-bot
+python -m venv .venv
 ```
 
-## License
+Activate the environment with `source .venv/bin/activate` on macOS or Linux,
+`.venv\Scripts\activate.bat` in Windows Command Prompt, or
+`.\.venv\Scripts\Activate.ps1` in PowerShell. Then run
 
-MIT
-
-
-## Discord UI (v2.2)
-
-- `/builder_panel`: choose a preset, custom JSON, or AI theme. Review the plan with the section menu, Previous/Next controls, and JSON export before confirming.
-- `/help`: private category menu for the command guide.
-- `/diagnostics`: administrator-only module status, configuration checks, server permissions, and recent error references.
-- Buttons and modals report unexpected errors privately with a reference ID. Operators can look up that ID in `logs/error.log` or hosting logs.
-
-## Operations and validation
-
-Run **one bot process**. Economy and ticket transition locks are process-local. Keep the `data/` directory on persistent storage; setting `MONGO_URI` persists ticket state only, not economy/XP/AI data. Ticket deletion deadlines are stored in MongoDB and restored after a normal restart. Do not run two deployments against the same data at once.
-
-Tickets use MongoDB when MONGO_URI is configured and atomic local JSON otherwise. A configured but unavailable database never silently falls back. An OpenRouter key is required for AI requests; AI_MODEL can override the default model. `/diagnostics` distinguishes configuration from verified connectivity. Enable **Server Members Intent** and **Message Content Intent** in the Discord Developer Portal. The bot must also have the relevant permissions and role position. Presets that create Administrator roles require the bot to be able to grant Administrator.
-
-The HTTP health endpoint returns 503 until Discord is ready or if a cog failed to load. It does not verify every remote dependency. Missing `DISCORD_TOKEN` exits with an error. Cleaning an existing server permanently deletes content; rollback only covers newly created resources.
-
-Offline checks (no credentials needed):
-
-```bash
-python -m compileall -q .
-python -m unittest discover -s tests -v
+```sh
+python -m pip install .
+python -m server_builder_plans examples/minimal-server.json
 ```
 
-See [COMMAND_AUDIT.md](COMMAND_AUDIT.md) for the current command inventory and [MODERATION_AUDIT.md](MODERATION_AUDIT.md) for the feature audit and deployment steps. [UPDATE_REPORT.md](UPDATE_REPORT.md) preserves the earlier review.
+```text
+OK 'examples/minimal-server.json' roles=1 categories=1 channels=2 threads=0
+```
 
+The [minimal layout](examples/minimal-server.json) creates a Member role and
+a COMMUNITY category containing a text channel and a voice lounge. Try adding
+a third channel to a copy and check it again. The validator runs locally
+after installation, with no credentials or server changes.
 
-### JSON examples and command recovery
+| Layout | Roles | Categories | Channels |
+| --- | ---: | ---: | ---: |
+| [Minimal](examples/minimal-server.json) | 1 | 1 | 2 |
+| [Creator studio](examples/creator-server.json) | 1 | 3 | 6 |
+| [Study group](examples/study-server.json) | 4 | 5 | 17 |
+| [Business](examples/business-server.json) | 5 | 5 | 17 |
+| [Gaming](examples/gaming-server.json) | 6 | 5 | 18 |
+| [Community](examples/community-server.json) | 6 | 5 | 19 |
 
-Use `/json_example` to browse and download examples, a format guide, paste validation, or an AI draft. `/json_validate` validates an uploaded file or JSON text without changing the server. `/server_json` exports the same canonical examples. The source-controlled copies live in [examples/](examples/) with [the format guide](examples/JSON_REFERENCE.md). AI plans receive schema validation and at most one repair request; building still uses administrator checks and confirmation unless you explicitly disable AI preview.
+[JSON format and limits](examples/JSON_REFERENCE.md) · [Python API and CLI](server_builder_plans/README.md)
 
-Commands acknowledge before slow work. Read-only results provide Refresh/Command guide/Close controls; existing specialized menus are retained. If commands are missing, inspect `/diagnostics`, hosting logs, intents, and permissions. Only the bot owner or configured DEV_IDS can run `/sync_commands` to retry global registration. Use slash commands; the `!` prefix is not an alias for them.
+## Run the Discord bot
 
-`/ai` replies privately and keeps memory separate per server; `/ai_reset` affects the current scope. AI cannot inspect live state or execute bot actions. `/poll` uses single-choice dropdown votes for one hour (or until restart). `/remind` persists its deadline, `/reminders` lists saved reminders, and `/reminder_cancel` removes one of your own references. Reminder DMs may fail if blocked; delivery retries are bounded and may repeat after a crash between delivery and recording completion.
+1. From the same checkout and activated environment, install the full bot with
+   `python -m pip install -r requirements.txt`. Run `python -m unittest discover -s tests -v` in a fresh checkout before adding credentials.
+2. Create a bot in the [Discord Developer Portal](https://discord.com/developers/applications).
+   Enable **Server Members Intent** and **Message Content Intent**.
+   Install it on a private test server with the `bot` and `applications.commands` scopes.
+3. Copy [.env.example](.env.example) to `.env`. Set `DISCORD_TOKEN` locally.
+   Keep the optional keys blank for the first test. Set `BUTLER_ENABLED=false`
+   for a trial without Butler activity reports or repeat-mention enforcement.
+   Review [data collection](docs/operations.md#server-butler) before enabling it.
+   Other modules, including analytics, still run.
+4. Run `python main.py` from the repository root. Check `/diagnostics` as an
+   administrator. Use `/json_example` and `/json_validate` before building.
+5. To try a build, review role permissions, automatic assignments and the
+   bot's role position. Each build needs Manage Roles and Manage Channels.
+   Plans that set `server_name` also require Manage Server and can rename your
+   server. Remove that field to keep its name. The bot must be able to grant
+   the requested role permissions. Use `/setup_custom` with a JSON file
+   and review the preview before confirming.
 
-Shop XP Boost purchases now enable double message XP for one hour, stacking time on repeat purchases. Badge/colour entries remain collectibles or staff-fulfilled vouchers, not automatic Discord role grants.
+> [!WARNING]
+> Keep `clean_existing` off. Cleanup permanently deletes existing content.
+> Rollback covers newly created resources only. Offline checks cannot verify
+> live permissions or capacity. Several presets request Administrator.
 
-## Server butler
+## What runs where
 
-Butler allows one actual Discord mass-mention message per author and server every three hours by default. The same policy applies to members, moderators, administrators and the owner. An edit that introduces a mass mention uses the same rules. Discord announces mass mentions before the bot can remove a message, so removal cannot retract an already delivered notification.
+```mermaid
+flowchart LR
+    File[JSON file] --> CLI[Offline CLI]
+    CLI --> Parser[Shared plan validation]
+    Discord[Discord commands] --> Parser
+    AI[Optional AI draft] --> Parser
+    Parser --> Summary[Local check result]
+    Parser --> Preview[Discord preview]
+    Preview --> Checks[Confirmation and permission checks]
+    Checks --> Build[Create Discord resources]
+```
 
-- `/butler exception add channel` and `remove` manage channel exceptions. Categories extend to their channels and threads inherit their parent exceptions. Removed channels can be cleared by ID.
-- `/butler exception list` shows saved IDs. `clear` requires confirmation. Exempt messages do not use the allowance.
-- `/butler antiping mode` selects Delete, Warn only or Disabled. `/butler antiping cooldown` accepts 1–1,440 minutes. Administrator or owner access is required to change policy.
-- `/butler status` shows the active policy, permission checks and notification health. `/butler report [date]` privately exports the ledger for the server owner, application owner or configured report operator.
+The CLI only returns a local result. The bot also offers tickets, moderation,
+verification, reminders, leveling, economy, analytics and AI chat. OpenRouter
+is optional for AI features. MongoDB can store tickets. Keep one process
+running with a persistent data directory for local state.
 
-The ledger contains join/leave, voice-presence, audit and moderation metadata. The server owner and Discord application owner (team owner for team apps) each get a private summary and TXT attachment at **00:05 Asia/Kolkata** by default, covering the preceding day. When both roles belong to one account, the bot sends one copy. Delivery and retries are tracked per recipient. Optional `MOD_LOG_CHANNEL_ID` enables private in-server action receipts. See [BUTLER_UPDATE.md](BUTLER_UPDATE.md) for retention and coverage and [.env.example](.env.example) for defaults.
-
-## Maintenance tools
-
-- `/maintenance access channel [member] [action]` compares a member's permissions with the bot's and explains the relevant role, overwrite, timeout, or thread restriction. Requires Administrator in that server.
-- `/maintenance delivery [action] [reference]` shows your last successful report and recent failures. Use `test` for a private test DM or `retry` with a failed report reference from the last 48 hours. Each owner manages their own inbox.
-- `/maintenance inbox [reference] [state]` lists urgent audit and repeat-ping incidents. The server and Discord application owners can acknowledge, resolve, or reopen incidents. Both owners share each incident's reference and state. The activity ledger must be enabled for owner tools.
-
-## Private security and quarantine
-
-The bot uses Discord Components V2 for the command center, main builder panel, security console and compact command results. Existing ticket, shop, JSON and detailed build controls keep their specialized workflows. Install `discord.py>=2.6.0,<3.0` from `requirements.txt`.
-
-| Command | Purpose |
-| --- | --- |
-| `/create_channel name kind category private` | Create a text channel, voice channel or category. A private channel initially admits its creator, the bot and administrators. |
-| `/builder_panel` | Open the new builder panel, including channel creation. |
-| `/security` | Open the administrator's private permission and recovery status. |
-| `/quarantine_setup staff_role` | Create a hidden category, review channel and marker role, then add restrictions to existing channels. The staff role is optional. Repeat to repair a partial setup. |
-| `/quarantine apply member reason` | Suspend editable roles and channel access, saving a durable recovery record. |
-| `/sudo_ban member reason` | Apply the same reversible quarantine. The member stays in the guild. |
-| `/quarantine_release member` | Restore saved roles and channel access. Repeat after fixing permissions if release is partial. |
-| `/quarantine dashboard` | Open a private administrator dashboard. |
-| `/quarantine audit`, `status`, `permissions`, `resources` | Read canonical IDs, effective access, member phases, failures and ownership evidence. |
-| `/quarantine repair`, `sync` | Repair settings. Sync uses existing resources. Repair can reuse verified resources or replace missing ones. |
-| `/quarantine migrate` | Preview and confirm moving active records to a repaired marker. |
-| `/quarantine cleanup` | Preview verified obsolete resources, then explicitly confirm deletion. |
-| `/butler status` | Check private reporting and activity collection. |
-| `/butler report [date]` | Privately open the activity ledger as a server owner, application owner or configured report operator. |
-| `/bot_profile` | Bot application owner only, refresh the dynamic public description and presence. |
-
-Quarantine setup requires Administrator on the caller. Apply/release requires Moderate Members and Manage Roles on the caller, plus the normal actor/target hierarchy checks. The bot needs View Channel, Send Messages, Read Message History, Manage Channels and Manage Roles and must outrank every role it suspends or restores. Existing role order is preserved. The owner is protected. Targets with privileged everyone/managed/uneditable roles are refused. The quarantine marker has zero guild permissions and is neither hoisted nor mentionable. Deleted resources can be replaced through setup or repair. Existing records migrate through the confirmed migration command.
-
-Per-member channel overwrites enforce quarantine even where other roles explicitly allow access. Channels created during quarantine and members who leave/rejoin are reconciled. Voice disconnection additionally needs Move Members. Failed restrictions produce a partial result, which can be retried. Roles that gained permissions during quarantine require staff review before restoration. Changes to overwrite fields made independently by staff are preserved on release when they differ from the bot's last applied values.
-
-Timeouts, automatic warning timeouts, kicks, bans, quarantines and releases generate private receipts to both owners. Successful bot actions are recorded in the daily ledger. The original `/ban` remains available for an actual Discord ban. Use `/sudo_ban` for quarantine. The first available report for the current day is sent when tracking starts. Configure `BUTLER_OWNER_ID` to authorize an additional on-demand report operator and `BUTLER_REPORT_HOUR`/`BUTLER_REPORT_MINUTE` for another local time. Each recipient must accept DMs from the bot.
-
-Moderation command replies are ephemeral. The configured moderation log is skipped when ordinary members can view it. Quarantine spaces are hidden from ordinary members. Server owners and Administrators retain Discord's visibility bypass, and members can still observe role/profile changes. The bot cannot guarantee invisible moderation or stop an owner removing its permissions. New channels created by other clients are protected when Discord delivers their creation events.
-
-`BOT_CREATOR_NAME=luffyanna` supplies the public creator credit. The application description and presence refresh every 15 minutes with the version and server count. Private incident counts stay in private reports. These updates use the application description API, and require a running bot with a valid token.
-
-Keep `data/quarantine.json` and `data/butler.sqlite3` on persistent storage and run one bot process for these local stores. After restart, active records and channel restrictions are reconciled. Partial releases remain recorded for explicit staff completion. Hidden channels are marked incomplete and never used for permission snapshots. Discord API writes span multiple requests, so an interruption can leave a partial operation. Review `/security`, `/butler status` and hosting logs before treating a partial result as complete.
-
-
-Use [the Wispbyte deployment steps and moderation audit](MODERATION_AUDIT.md#wispbyte-deployment) for the persistent data path, permissions and rollback details.
+- [Deployment, storage, commands and recovery](docs/operations.md)
+- [Command inventory](COMMAND_AUDIT.md) and [moderation audit](MODERATION_AUDIT.md)
+- [Local usage totals](docs/usage.md) and their limits
+- [Development and tests](CONTRIBUTING.md)

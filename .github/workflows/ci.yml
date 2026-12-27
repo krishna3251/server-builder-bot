@@ -7,6 +7,9 @@ on:
     branches: ["main"]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   compile:
     runs-on: ubuntu-latest
@@ -25,3 +28,11 @@ jobs:
         run: python -m compileall -q .
       - name: Run offline regression tests
         run: python -m unittest discover -s tests -v
+      - name: Test installed validator outside the checkout
+        run: |
+          python -m venv "$RUNNER_TEMP/validator"
+          source "$RUNNER_TEMP/validator/bin/activate"
+          python -m pip install .
+          python -m pip check
+          cd "$RUNNER_TEMP"
+          server-plan "$GITHUB_WORKSPACE"/examples/*-server.json

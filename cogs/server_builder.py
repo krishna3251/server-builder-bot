@@ -14,6 +14,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from services.quarantine_service import QuarantineService, has_quarantine_record
+from server_builder_plans import MAX_PLAN_BYTES
 from services.template_service import parse_plan, generate_plan
 from services.error_service import SafeView, SafeModal, report_error
 from services.embed_service import error_embed, info_embed, success_embed, warning_embed
@@ -1207,7 +1208,7 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
                 return await interaction.edit_original_response(
                     embed=error_embed("Error", "Please upload a `.json` file."),
                 )
-            if json_file.size > 256_000:
+            if json_file.size > MAX_PLAN_BYTES:
                 return await interaction.edit_original_response(embed=error_embed("Template too large", "Upload a JSON template smaller than 256 KB."))
             try:
                 raw_json = (await json_file.read()).decode("utf-8-sig")
