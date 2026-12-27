@@ -19,6 +19,7 @@ from engines.guild.channel_engine import ChannelEngine
 from engines.guild.permission_engine import permission_engine
 from engines.guild.role_engine import RoleEngine
 from services.json_builder import build_session
+from services.structural_history import begin, record, require_review
 from services.layout_sync import builder_settings, check_quarantine, completed_state, project, resource_key
 from services.quarantine_service import QuarantineService
 from contextlib import nullcontext
@@ -135,6 +136,7 @@ class DamuEngine:
                     quarantine = None
                 async with quarantine.lock if quarantine else nullcontext():
                     state = settings.get(guild.id) if settings else {}
+                    require_review(state)
                     schema = plan.metadata["schema"]
                     plan.approval.verify(guild, schema, state, context.user.id)
                     delta = project(guild, schema, state, manager=True)
@@ -145,7 +147,11 @@ class DamuEngine:
                         raise ValueError("The plan changed. Request a fresh preview.")
                     if not plan.actions:
                         return EngineResult.ok(plan.operation, "Already matches. No server changes.")
-                    result = await self._execute(plan, context, delta.roles)
+                    await begin(settings, guild.id, [[a.type.value, a.target] for a in plan.actions])
+                    plan.approval.verify(guild, schema, state, context.user.id)
+                    if not context.user.guild_permissions.administrator:
+                        raise ValueError("Administrator access was revoked.")
+                    result = await self._execute(plan, context, delta.roles, settings)
                     if result.success and settings:
                         created = {}
                         for action in plan.actions:
@@ -171,7 +177,7 @@ class DamuEngine:
                 error_code="BUILD_UNAVAILABLE", build_id=plan.build_id,
             )
 
-    async def _execute(self, plan: BuildPlan, context: ExecutionContext, existing_roles=None) -> EngineResult:
+    async def _execute(self, plan: BuildPlan, context: ExecutionContext, existing_roles=None, settings=None) -> EngineResult:
         valid, errors = await self.validate(plan, context)
         if not valid:
             return EngineResult.fail(plan.operation, "\n".join(errors), error_code="VALIDATION_FAILED", build_id=plan.build_id)
@@ -217,6 +223,7 @@ class DamuEngine:
                 if resource is not None:
                     created.append((action, resource))
                     action.created_resource_id = resource.id
+                    await record(settings, guild.id, {step.action_id: item.id for step, item in created})
                 action.status = ActionStatus.COMPLETED
                 await bus.emit("action_completed", action=action, context=context)
         except (Exception, asyncio.CancelledError) as exc:
