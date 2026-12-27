@@ -15,7 +15,11 @@ CHECKS = {
     "comparison": (("examples",), ["-m", "unittest", "discover", "-s", "tests", "-p", "test_server_diff.py"]),
     "sync": (("comparison",), ["-m", "unittest", "discover", "-s", "tests", "-p", "test_layout_sync.py"]),
     "history": (("sync",), ["-m", "unittest", "discover", "-s", "tests", "-p", "test_structural_history.py"]),
-    "regression": (("history",), ["-m", "unittest", "discover", "-s", "tests"]),
+    "catalog": (("examples",), ["-m", "unittest", "discover", "-s", "tests", "-p", "test_architect.py"]),
+    "storage": (("syntax",), ["-m", "unittest", "discover", "-s", "tests", "-p", "test_builder_storage.py"]),
+    "jobs": (("storage", "history"), ["-m", "unittest", "discover", "-s", "tests", "-p", "test_inspection_jobs.py"]),
+    "replay": (("catalog", "sync"), ["-m", "unittest", "discover", "-s", "tests", "-p", "test_replay.py"]),
+    "regression": (("jobs", "replay"), ["-m", "unittest", "discover", "-s", "tests"]),
 }
 
 

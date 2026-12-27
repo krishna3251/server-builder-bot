@@ -358,11 +358,12 @@ async def build_server(
     authorize=None,
     actor_id=None,
     approved_deletions=None,
+    finalize=None,
 ) -> tuple[list[str], dict[str, discord.Role]]:
     """Validate, reserve this server, then perform cleanup and creation."""
     lock = quarantine.lock if quarantine is not None else nullcontext()
     from services.builder_storage import shared_reservation
-    async with build_session(guild.id), shared_reservation(settings, guild.id), lock:
+    async def apply_structure():
         from services.layout_sync import project, completed_state, check_quarantine
         from services.structural_history import History, begin, deletion_list, require_review
         state = settings.get(guild.id) if settings else {}
@@ -376,7 +377,7 @@ async def build_server(
             delta = project(guild, schema, state)
             await check_quarantine(quarantine, guild, actor_id, delta)
             if not delta.count:
-                return ["Already matches. No server changes."], {}
+                return ["Already matches. No server changes."], {}, False
         if clean_existing and quarantine is not None:
             protected = (await quarantine.load()).get(str(guild.id), {})
             if protected.get('configured') or protected.get('members') or protected.get('pending_creations'):
@@ -399,6 +400,8 @@ async def build_server(
                 operations.extend(["create thread", channel["name"], thread["name"]]
                                   for thread in channel.get("threads", []))
         if clean_existing:
+            if not schema.get("roles") and not schema.get("categories"):
+                raise ValueError("Cleanup requires a nonempty layout.")
             if not settings or not approval or not authorize or not quarantine:
                 raise ValueError("Cleanup requires a verified preview, storage and quarantine checks.")
             if approved_deletions != deletion_list(guild, safe_channel_id):
@@ -426,8 +429,25 @@ async def build_server(
             guild, pending, progress_msg, created_channel_ids,
             delta=delta, created=created, settings=settings)
         if settings:
-            await settings.update(guild.id, **completed_state(state, schema, created, cleanup=clean_existing))
-        return cleanup_logs + logs, role_map
+            changes = completed_state(state, schema, created, cleanup=clean_existing)
+            if finalize:
+                changes["build_status"] = "pending"
+            await settings.update(guild.id, **changes)
+        return cleanup_logs + logs, role_map, True
+
+    async with build_session(guild.id), shared_reservation(settings, guild.id):
+        async with lock:
+            logs, roles, changed = await apply_structure()
+        # Member checks acquire the quarantine lock independently. Keep the
+        # build reservation until all assignment and welcome outcomes are known.
+        if changed and finalize:
+            if authorize and not authorize():
+                raise ValueError("Approval revoked before finalization.")
+            outcomes, partial = await finalize(roles)
+            logs.extend(outcomes)
+            if settings:
+                await settings.update(guild.id, build_status="partial" if partial else "complete")
+        return logs, roles
 
 
 async def _update_progress(msg: discord.Message, progress: BuildProgress) -> None:

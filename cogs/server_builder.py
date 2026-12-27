@@ -1348,17 +1348,10 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
 
         created_channel_ids: set[int] = set()
         structure_built = False
-        try:
-            security = self.bot.get_cog('Security')
-            journal = getattr(security, 'quarantine_service', None)
-            logs, role_map = await build_server(
-                guild, schema, progress_msg,
-                created_channel_ids=created_channel_ids,
-                clean_existing=clean_existing, safe_channel_id=safe_channel_id,
-                settings=builder_settings(self.bot), approval=approval, authorize=authorize,
-                actor_id=interaction.user.id, approved_deletions=approved_deletions,
-                quarantine=journal if isinstance(journal, QuarantineService) else None,
-            )
+        partial = False
+
+        async def finalize(role_map):
+            nonlocal structure_built, partial
             structure_built = True
             assign_logs: list[str] = []
             for role_data in schema.get("roles", []):
@@ -1369,7 +1362,11 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
                             await interaction.user.add_roles(role, reason="Confirmed server build - owner role")
                             assign_logs.append(f"Assigned **{role.name}** to {interaction.user.mention}")
                         except discord.HTTPException:
+                            partial = True
                             assign_logs.append(f"Could not automatically assign **{role.name}**")
+                    elif role:
+                        partial = True
+                        assign_logs.append("Skipped Administrator assignment because the hierarchy changed.")
                     break
 
             auto_role_name = schema.get("auto_assign")
@@ -1383,12 +1380,15 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
                     if (member.bot or member.id == interaction.user.id
                             or await has_quarantine_record(self.bot, member)):
                         continue
+                    if not authorize() or not can_assign_role(guild, auto_role, actor=interaction.user, automated=True):
+                        raise ValueError("Assignment authority changed during the build.")
                     try:
                         await member.add_roles(auto_role, reason="Confirmed server build - auto-assign")
                         assigned += 1
                     except discord.HTTPException:
                         missed += 1
                 if missed:
+                    partial = True
                     assign_logs.append(f"Partial assignment: {missed} members could not receive the new role.")
                 if assigned:
                     assign_logs.append(f"Assigned **{auto_role.name}** to **{assigned}** existing members")
@@ -1399,12 +1399,27 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
             if sent:
                 assign_logs.append(f"Posted channel summaries in **{sent}** channels")
             if failed:
+                partial = True
                 assign_logs.append(f"Skipped/failed channel summaries in **{failed}** channels")
 
-            result = "\n".join(logs + assign_logs) or "The build completed without additional log messages."
+            return assign_logs, partial
+
+        try:
+            security = self.bot.get_cog('Security')
+            journal = getattr(security, 'quarantine_service', None)
+            logs, role_map = await build_server(
+                guild, schema, progress_msg,
+                created_channel_ids=created_channel_ids,
+                clean_existing=clean_existing, safe_channel_id=safe_channel_id,
+                finalize=finalize, settings=builder_settings(self.bot), approval=approval, authorize=authorize,
+                actor_id=interaction.user.id, approved_deletions=approved_deletions,
+                quarantine=journal if isinstance(journal, QuarantineService) else None,
+            )
+            result = "\n".join(logs) or "The build completed without additional log messages."
             if len(result) > 3900:
                 result = result[:3900] + "\n…"
-            em = success_embed(f"{build_label} complete", result)
+            em = (warning_embed(f"{build_label} partially completed", result) if partial
+                  else success_embed(f"{build_label} complete", result))
             em.add_field(name="Created roles", value=str(len(role_map)), inline=True)
             em.add_field(name="Plan categories", value=str(len(schema.get("categories", []))), inline=True)
             em.add_field(
