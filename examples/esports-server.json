@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "server_name": "Cench HQ",
+  "roles": [
+    {
+      "name": "Team A"
+    },
+    {
+      "name": "Team B"
+    },
+    {
+      "name": "Staff"
+    }
+  ],
+  "categories": [
+    {
+      "name": "COMPETITIVE",
+      "channels": [
+        {
+          "name": "scrims"
+        },
+        {
+          "name": "tournament-registration"
+        },
+        {
+          "name": "team-finder"
+        },
+        {
+          "name": "Lounge",
+          "type": "voice"
+        }
+      ]
+    },
+    {
+      "name": "STAFF",
+      "permission_overwrites": [
+        {
+          "role": "@everyone",
+          "deny": [
+            "view_channel"
+          ]
+        },
+        {
+          "role": "Staff",
+          "allow": [
+            "view_channel"
+          ]
+        }
+      ],
+      "channels": [
+        {
+          "name": "staff-chat"
+        }
+      ]
+    }
+  ]
+}

@@ -173,3 +173,19 @@ Keep `data/quarantine.json` and `data/butler.sqlite3` on persistent storage and 
 Use [the Wispbyte deployment steps and moderation audit](../MODERATION_AUDIT.md#wispbyte-deployment) for the persistent data path, permissions and rollback details.
 
 See [structural history and recovery](recovery.md) for private backups, cleanup confirmation, interrupted builds and rollback.
+
+## Server Architect
+
+Run `/server_architect` as an administrator with a channel and optional
+member for a local visibility explanation. Set `hinglish:true` for Hinglish
+guidance. The evidence still uses Discord's English permission names.
+Channel checks never contact an AI provider.
+
+For a draft, omit the channel and supply a request such as
+`ek voice channel lounge banao`, `create channel staff-chat` or
+`Valorant ka server bana do`. The local parser understands simple channel
+requests and catalog topics. Inspect the private proposal JSON. Confirm
+only after checking private access, including all staff permissions.
+The optional `use_ai:true` sends your brief through the configured OpenRouter
+client. Keep private information out of prompts. If the provider fails,
+inspect the fallback source and layout carefully. Manual JSON still works.

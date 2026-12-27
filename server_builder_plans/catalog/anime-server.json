@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "server_name": "Anime Club",
+  "roles": [
+    {
+      "name": "Viewer"
+    },
+    {
+      "name": "Staff"
+    }
+  ],
+  "categories": [
+    {
+      "name": "DISCUSSION",
+      "channels": [
+        {
+          "name": "episode-chat"
+        },
+        {
+          "name": "spoilers"
+        },
+        {
+          "name": "watch-party"
+        },
+        {
+          "name": "Lounge",
+          "type": "voice"
+        }
+      ]
+    },
+    {
+      "name": "STAFF",
+      "permission_overwrites": [
+        {
+          "role": "@everyone",
+          "deny": [
+            "view_channel"
+          ]
+        },
+        {
+          "role": "Staff",
+          "allow": [
+            "view_channel"
+          ]
+        }
+      ],
+      "channels": [
+        {
+          "name": "staff-chat"
+        }
+      ]
+    }
+  ]
+}

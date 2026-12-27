@@ -26,6 +26,7 @@ from services.template_service import example_plan, parse_plan, read_plan_attach
 from utils.interactions import acknowledged, respond
 
 TEMPLATE_NAMES = {
+    "anime": "Anime club", "esports": "Esports tournament",
     "gaming": "Gaming Server", "community": "Community Server", "study": "Study Group",
     "business": "Business / Team", "minimal": "Minimal JSON example", "creator": "Creator Server",
 }
