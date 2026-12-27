@@ -1,0 +1,36 @@
+import { chromium } from 'playwright';
+import { readFile } from 'node:fs/promises';
+import assert from 'node:assert/strict';
+const browser = await chromium.launch();
+try {
+  const page=await browser.newPage();
+  page.setDefaultTimeout(8000);
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url());
+    if(url.hostname!=='mock.test')return route.abort();
+    const path=url.pathname;
+    if(['/','/app.js','/styles.css'].includes(path))return route.fulfill({path:'dist/'+(path==='/'?'index.html':path.slice(1))});
+    const plan=JSON.parse(await readFile('../examples/esports-server.json','utf8'));
+    const routes={
+      '/api/guilds':{guilds:{10:'Synthetic server'},catalog:{esports:'Esports'}},
+      '/api/guilds/10':{resources:[{id:'1',name:'general',kind:'text',position:0,parent:null}],timestamp:'2026-01-01'},
+      '/api/guilds/10/progress':{status:'complete'},
+      '/api/guilds/10/simulate':{view:true,post:false,connect:false},
+      '/api/catalog/esports':plan,
+      '/api/validate':route.request().postDataJSON()
+    };
+    return route.fulfill({json:routes[path]});
+  });
+  await page.goto('https://mock.test/');
+  await page.getByRole('button',{name:'# general'}).click();
+  await page.getByText(/view yes/).waitFor();
+  await page.getByLabel('Start a new draft').selectOption('esports');
+  await page.locator('input[value="Cench HQ"]').waitFor();
+  await page.getByLabel('Server name').fill('My club');
+  const download=page.waitForEvent('download');
+  await page.getByRole('button',{name:'Validate & download'}).click();
+  const file=await download;
+  assert.equal(JSON.parse(await readFile(await file.path(),'utf8')).server_name,'My club');
+  await page.setViewportSize({width:375,height:812});
+  assert(await page.evaluate(()=>document.body.scrollWidth<=innerWidth));
+}finally{await browser.close()}
