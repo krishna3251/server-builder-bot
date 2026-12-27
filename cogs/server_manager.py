@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import json
+from services.architect import explain_view, propose
 import logging
 from typing import Any
 
@@ -30,7 +32,7 @@ from engines.intelligence.planner import intelligence_planner
 from cogs.ai import _rate_limited
 from services.error_service import report_error
 from services.json_builder import build_session
-from utils.interactions import acknowledged
+from utils.interactions import acknowledged, respond
 
 log = logging.getLogger("cogs.server_manager")
 
@@ -829,6 +831,42 @@ class ServerManagerCog(commands.Cog, name="Server Manager"):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+
+    @app_commands.command(name="server_architect", description="Inspect visibility locally or draft a server layout in English or Hinglish.")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.checks.has_permissions(administrator=True)
+    @app_commands.describe(use_ai="Send only your layout brief to the configured AI provider. Off by default.")
+    @acknowledged(ephemeral=True)
+    async def architect(self, interaction: discord.Interaction, request: str = "",
+                        channel: discord.TextChannel | discord.VoiceChannel | None = None,
+                        member: discord.Member | None = None, hinglish: bool = False, use_ai: bool = False):
+        guild = interaction.guild
+        if not guild or not interaction.user.guild_permissions.administrator:
+            return await respond(interaction, "Server administrators only.", ephemeral=True)
+        try:
+            if channel:
+                status, evidence = await explain_view(guild, channel, member or interaction.user, hinglish)
+                return await respond(interaction, f"**{status}**\n{evidence}"[:1900],
+                                     allowed_mentions=discord.AllowedMentions.none(), ephemeral=True)
+            if member:
+                return await respond(interaction, "Select a channel to check visibility.", ephemeral=True)
+            if use_ai and _rate_limited(interaction.user.id):
+                return await respond(interaction, "Try again in a minute.", ephemeral=True)
+            schema, source, warnings = await propose(guild, interaction.user, request, use_ai)
+            plan = builder_planner.create_plan_from_schema(
+                guild, interaction.user, schema, operation_name="Architect draft",
+                state=builder_settings(interaction.client).get(guild.id))
+            plan.warnings.extend(warnings)
+            embed = format_preview_embed(plan)
+            embed.add_field(name="Source", value=source)
+            if hinglish:
+                embed.set_footer(text="Pehle JSON aur permissions check karo. Confirm karne par hi changes honge.")
+            file = discord.File(io.BytesIO(json.dumps(schema, indent=2).encode()), filename="proposal.json")
+            await respond(interaction, embed=embed, file=file,
+                          view=ChangePreviewView(guild, interaction.user.id, plan), ephemeral=True)
+        except (ValidationError, ValueError) as error:
+            await respond(interaction, str(error)[:1700], allowed_mentions=discord.AllowedMentions.none(), ephemeral=True)
 
     @app_commands.command(name="server_manager", description="Open the DAMU interactive server management control panel.")
     @app_commands.guild_only()

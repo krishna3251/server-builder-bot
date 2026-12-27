@@ -4,6 +4,7 @@ from __future__ import annotations
 from asyncio import TimeoutError
 
 import io
+from server_builder_plans import TITLES
 import json
 import discord
 from discord import app_commands
@@ -33,9 +34,7 @@ def plan_card(schema, label='Server JSON reference'):
 class ExampleSelect(discord.ui.Select):
     def __init__(self):
         super().__init__(placeholder='Choose a JSON example…', row=0, options=[
-            discord.SelectOption(label=label, value=value) for value, label in (
-                ('minimal', 'Minimal starter'), ('creator', 'Thumbnail & video creators'),
-                ('gaming', 'Gaming'), ('community', 'Community'), ('study', 'Study group'), ('business', 'Business team'))])
+            discord.SelectOption(label=label, value=value) for value, label in TITLES.items()])
 
     async def callback(self, interaction):
         self.view.schema = example_plan(self.values[0])

@@ -19,4 +19,7 @@ Repository = "https://github.com/krishna3251/server-builder-bot"
 server-plan = "server_builder_plans.__main__:main"
 
 [tool.setuptools]
-packages = ["server_builder_plans"]
+packages = ["server_builder_plans", "server_builder_plans.catalog"]
+
+[tool.setuptools.package-data]
+server_builder_plans = ["catalog/*.json"]

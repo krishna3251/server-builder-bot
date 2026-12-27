@@ -39,3 +39,24 @@ channels.
 
 See the [format guide](https://github.com/krishna3251/server-builder-bot/blob/main/examples/JSON_REFERENCE.md)
 and [sample layouts](https://github.com/krishna3251/server-builder-bot/tree/main/examples).
+
+## Version 1 catalog
+
+Use integer `schema_version: 1` for new layouts. Older layouts without a
+version continue to use version 1. Unknown versions fail validation.
+The bundled catalog is curated in the repository. It makes no network
+requests and does not indicate an independent review or user adoption.
+
+```python
+from server_builder_plans import TITLES, catalog_plan
+
+for key, title in TITLES.items():
+    schema = catalog_plan(key)
+    print(title, len(schema.get("categories", [])))
+```
+
+Each call parses a fresh copy. To contribute, supply matching files in
+`examples/` and `server_builder_plans/catalog/`, register the key in
+`TITLES` and the bot selector, document access choices, and run the
+offline suite. Avoid Administrator, personal information and automatic
+assignment. CI checks the bundled plans against the public examples.

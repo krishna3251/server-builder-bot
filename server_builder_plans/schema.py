@@ -90,6 +90,9 @@ def _validate_schema(schema: dict[str, Any], *, channel_types: tuple[str, ...] =
 
     if not isinstance(schema, dict):
         raise ValueError("Server template must be a JSON object.")
+    version = schema.get("schema_version", 1)
+    if type(version) is not int or version != 1:
+        raise ValueError("Unsupported schema_version. Use integer version 1.")
     if "server_name" in schema and schema["server_name"] is not None:
         name(schema["server_name"], "Server name")
         if len(schema["server_name"].strip()) < 2:

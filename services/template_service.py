@@ -44,6 +44,9 @@ validation does not guarantee a good design or replace permission review.
 
 
 def example_plan(kind='minimal') -> dict:
+    if kind in ("anime", "esports"):
+        from server_builder_plans import catalog_plan
+        return catalog_plan(kind)
     if kind in ('gaming', 'community', 'study', 'business'):
         from cogs.server_builder import TEMPLATES
         schema = copy.deepcopy(TEMPLATES[kind])

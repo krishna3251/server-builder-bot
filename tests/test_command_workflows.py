@@ -90,6 +90,8 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(bot.tree.get_command('json_example'))
         self.assertIsNotNone(bot.tree.get_command('json_validate'))
         self.assertIsNotNone(bot.tree.get_command('server_diff'))
+        self.assertIsNotNone(bot.tree.get_command("server_history"))
+        self.assertIsNotNone(bot.tree.get_command("server_architect"))
         self.assertIsNotNone(bot.tree.get_command('xp_leaderboard'))
         self.assertEqual({command.name for command in bot.tree.get_command('maintenance').commands},
                          {'access', 'delivery', 'inbox'})
