@@ -39,8 +39,12 @@ async def propose(guild, actor, prompt, use_ai=False):
             r"(?:make|create|add|new) (?:a )?(?:(voice|text) )?channel (?:named |called )?([\w-]{1,80})", lower)
         match = channel or english
         resource = re.search(r"\b(?:channel|category)\b", lower)
+        # "Valorant server with a voice channel" requests a template, whereas
+        # "create channel gaming-server" must stay a single resource.
+        template = re.search(r"(?<![\w-])(?:server|template)(?![\w-])", lower)
         explicit = re.search(r"\b(?:make|create|add|new)\s+(?:a\s+)?(?:(?:voice|text|forum|stage)\s+)?"
                              r"(?:channel|category)\s+\S", lower)
+        template_detail = resource and template and not explicit and template.start() < resource.start()
         private = match and any(term in match[2] for term in ("staff", "private", "mod-", "ticket"))
         if match and (channel or private or source != "RULE_BASED"):
             room = {"type": match[1] or "text", "name": match[2]}
@@ -49,7 +53,7 @@ async def propose(guild, actor, prompt, use_ai=False):
                 category["permission_overwrites"] = [{"role": "@everyone", "deny": ["view_channel"]}]
             schema = {"categories": [category]}
             source = "LOCAL"
-        elif resource or source == "RULE_BASED":
+        elif not template_detail and (resource or source == "RULE_BASED"):
             if source != "RULE_BASED" or not explicit:
                 raise ValueError("Specify one category or channel name.")
         elif source != "TEMPLATE_PRESET" or "creator" in lower or "professional" in lower:
@@ -64,6 +68,8 @@ async def propose(guild, actor, prompt, use_ai=False):
             source = "LOCAL"
         if source == "LOCAL":
             warnings = ["AI unavailable. Review the offline draft."] if use_ai else []
+        if template_detail:
+            warnings.append("Base template only. Check the requested channels and categories before approval.")
     checked = schema_validator.parse_and_validate(schema)
     if schema_validator.check_security(checked):
         warnings.append("Elevated grants removed. Check the proposed roles.")

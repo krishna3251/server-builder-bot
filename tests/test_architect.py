@@ -88,7 +88,8 @@ class ArchitectTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("auto_assign", draft)
             professional, _, _ = await propose(None, actor, "setup a professional server", True)
             self.assertEqual(professional, (await propose(None, actor, "business server"))[0])
-            for brief in ["analyze my server", "change channel settings", "create channel named gaming-server lobby"]:
+            for brief in ["analyze my server", "change channel settings", "create channel named gaming-server lobby",
+                          "in my gaming server add channel scrims"]:
                 with self.subTest(brief=brief), self.assertRaises(ValueError):
                     await propose(None, actor, brief, True)
 
@@ -105,3 +106,18 @@ class ArchitectTests(unittest.IsolatedAsyncioTestCase):
             draft, source, _ = await propose(None, SimpleNamespace(id=1), "create channel gaming-server", True)
             self.assertEqual(source, "LOCAL")
             self.assertEqual(draft, (await propose(None, None, "create channel gaming-server"))[0])
+
+    async def test_template_can_mention_a_single_resource(self):
+        actor = SimpleNamespace(id=1)
+        with patch("services.ai_service.get_ai_response", side_effect=TimeoutError):
+            for topic, detail, ai in [
+                ("setup a gaming server", "with a voice channel for scrims", True),
+                ("Valorant server", "with a voice channel", False),
+                ("Valorant server", "with a voice channel", True),
+                ("study server", "with a homework category", True),
+            ]:
+                with self.subTest(topic=topic, detail=detail, ai=ai):
+                    expected, _, _ = await propose(None, actor, topic, ai)
+                    draft, _, warnings = await propose(None, actor, f"{topic} {detail}", ai)
+                    self.assertEqual(draft, expected)
+                    self.assertTrue(any("template" in w.lower() for w in warnings))
