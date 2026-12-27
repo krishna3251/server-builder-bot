@@ -9,6 +9,7 @@ from typing import Any
 
 import discord
 
+from services.layout_names import layout_name
 from server_builder_plans.schema import _NAMED_COLOURS, _resolve_permissions, _validate_schema
 
 log = logging.getLogger("services.json_builder")
@@ -241,7 +242,7 @@ async def _build_server_unlocked(
                         ch_overwrites[target] = combined
 
                 ch_type = ch_data.get("type", "text").lower()
-                channel_name = _styled_name(ch_data, schema.get("channel_font") or global_font)
+                channel_name = layout_name(ch_type, _styled_name(ch_data, schema.get("channel_font") or global_font))
                 key = resource_key(ch_type, ch_data["name"], cat_data["name"])
                 if ch_type == "voice":
                     # Clamp bitrate to guild's max (96000 for unboosted servers)
@@ -320,6 +321,12 @@ async def _build_server_unlocked(
 def preflight_build(guild: discord.Guild, schema: dict, *, clean_existing: bool = False, delta=None) -> None:
     """Check permissions and remaining server capacity before cleanup starts."""
     _validate_schema(schema)
+    if clean_existing:
+        from services.server_diff import Snapshot, Status, compare
+        empty = Snapshot(guild.id, guild.name, None, guild.bitrate_limit, ())
+        report = compare(empty, schema)
+        if any(f.status == Status.CONFLICT for f in report.findings):
+            raise ValueError("Resolve duplicate or conflicting names before cleanup.")
     if delta is not None:
         schema = delta.schema
     me = guild.me

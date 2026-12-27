@@ -65,3 +65,13 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/validate", content=b"x" * 256001).status_code, 413)
         data = self.client.get("/api/catalog/esports").json()
         self.assertEqual(self.client.post("/api/validate", json=data).json(), data)
+
+    def test_text_channels_do_not_offer_voice_and_invalid_drafts_are_rejected(self):
+        self.login()
+        source = self.root / "history/10.json"
+        snapshot = json.loads(source.read_text())
+        snapshot[0]["everyone_permissions"] = discord.Permissions.all().value
+        source.write_text(json.dumps(snapshot))
+        self.assertFalse(self.client.get("/api/guilds/10/simulate?channel=20").json()["connect"])
+        for body in (br'{"roles":[{"name":"test"}],"extra":NaN}', br'{"roles":[{"name":"\ud800"}]}'):
+            self.assertEqual(self.client.post("/api/validate", content=body).status_code, 400)

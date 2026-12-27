@@ -53,3 +53,12 @@ class ArchitectTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("check karo", reason)
         with self.assertRaises(ValueError):
             await explain_view(SimpleNamespace(id=11), channel, target)
+
+    async def test_failed_provider_preserves_single_channel_intent(self):
+        with patch("services.ai_service.get_ai_response", side_effect=TimeoutError):
+            draft, source, warnings = await propose(None, SimpleNamespace(id=1), "channel scrims banao", True)
+            self.assertEqual(source, "LOCAL")
+            self.assertTrue(warnings)
+            self.assertEqual(draft, (await propose(None, None, "create channel scrims"))[0])
+            with self.assertRaises(ValueError):
+                await propose(None, SimpleNamespace(id=1), "unclear brief", True)

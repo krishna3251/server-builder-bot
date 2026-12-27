@@ -157,3 +157,73 @@ class SyncTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "topic"):
             await build_server(self.guild, self.plan)
         self.guild.create_role.assert_not_awaited()
+
+    async def test_normalized_text_names_replay_with_legacy_receipts(self):
+        import json
+        channels = self.plan["categories"][0]["channels"]
+        channels[0]["name"] = "General Chat"
+        await build_server(self.guild, self.plan, settings=self.settings)
+        self.assertEqual(self.guild.channels[1].name, "general-chat")
+        ids = dict(self.settings.get(10)["resource_ids"])
+        key = json.dumps(["text", "COMMUNITY", "general-chat"])
+        ids[json.dumps(["text", "COMMUNITY", "General Chat"])] = ids.pop(key)
+        await self.settings.update(10, resource_ids=ids)
+        self.guild.reset_mock()
+        await build_server(self.guild, self.plan, settings=self.settings)
+        self.guild.create_text_channel.assert_not_awaited()
+        channels[0]["name"] = "general-chat"
+        channels.append({"name": "New Room"})
+        await build_server(self.guild, self.plan, settings=self.settings)
+        self.guild.create_text_channel.assert_awaited_once()
+        self.assertEqual(self.guild.channels[-1].name, "new-room")
+        self.assertEqual(self.settings.get(10)["resource_ids"][key], self.guild.channels[1].id)
+
+    async def test_manager_denied_preflight_does_not_create_interruption(self):
+        schema = {"roles": [{"name": "Helper"}]}
+        client = SimpleNamespace(get_cog=lambda _: SimpleNamespace(settings=self.settings))
+        ctx = ExecutionContext(self.guild, self.actor, SimpleNamespace(client=client))
+        plan = builder_planner.create_plan_from_schema(self.guild, self.actor, schema)
+        self.guild.me.guild_permissions = discord.Permissions.none()
+        result = await DamuEngine().execute(plan, ctx, confirmed=True)
+        self.assertFalse(result.success)
+        self.assertEqual(self.settings.get(10), {})
+        self.guild.create_role.assert_not_awaited()
+
+    async def test_channel_summaries_do_not_ping(self):
+        from cogs.server_builder import ServerBuilderCog
+        self.plan["categories"][0]["channels"][0].update(name="General Chat", topic="@everyone")
+        await build_server(self.guild, self.plan)
+        channel = self.guild.channels[1]
+        channel.category = self.guild.channels[0]
+        channel.send = AsyncMock()
+        self.guild.text_channels = [channel]
+        result = await ServerBuilderCog(None)._post_created_channel_summaries(
+            self.guild, self.plan, "<@1>", {channel.id})
+        self.assertEqual(result, (1, 0))
+        self.assertEqual(channel.send.await_args.kwargs["allowed_mentions"].to_dict(), {"parse": []})
+
+    async def test_same_receipt_with_different_fonts_stops_the_build(self):
+        self.plan["categories"][0]["channels"].append({"name": "General", "font": "small_caps"})
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            await build_server(self.guild, self.plan, settings=self.settings)
+        self.guild.create_role.assert_not_awaited()
+
+    async def test_changed_role_stops_assignment_between_members(self):
+        from cogs.server_builder import ServerBuilderCog
+        cog = ServerBuilderCog(SimpleNamespace(get_cog=lambda _: SimpleNamespace(settings=self.settings)))
+        members = [SimpleNamespace(id=i, bot=False, add_roles=AsyncMock()) for i in (2, 3)]
+        self.guild.members = members
+        interaction = SimpleNamespace(guild=self.guild, user=self.actor)
+        def elevate(*args, **kwargs):
+            self.guild.roles[0].permissions = discord.Permissions(manage_events=True)
+        members[0].add_roles.side_effect = elevate
+        with patch("cogs.server_builder.has_quarantine_record", return_value=False), patch(
+                "cogs.server_builder.can_assign_role", return_value=True), patch(
+                "cogs.server_builder.report_error", return_value="test") as report:
+            await cog._execute_custom_build(interaction, self.plan, clean_existing=False, safe_channel_id=10,
+                                            approval=Approval.capture(self.guild, self.plan, {}, 1),
+                                            authorize=lambda: True, approved_deletions=None, progress_msg=AsyncMock())
+        members[0].add_roles.assert_awaited_once()
+        members[1].add_roles.assert_not_awaited()
+        self.assertIn("assignment authority changed", str(report.call_args.args[0]))
+        self.assertEqual(self.settings.get(10)["build_status"], "pending")

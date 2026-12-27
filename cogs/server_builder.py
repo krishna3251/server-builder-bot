@@ -7,6 +7,7 @@ from asyncio import TimeoutError
 from utils.interactions import acknowledged, respond, defer_response
 
 import json
+from services.layout_names import layout_name
 from services.layout_sync import Approval, builder_settings, impact_report, project
 from services.structural_history import deletion_list
 import logging
@@ -18,6 +19,7 @@ from discord.ext import commands
 from services.permission_service import can_assign_role
 from services.quarantine_service import QuarantineService, has_quarantine_record
 from server_builder_plans import MAX_PLAN_BYTES
+from server_builder_plans.schema import _resolve_permissions
 from services.template_service import parse_plan, generate_plan
 from services.error_service import SafeView, SafeModal, report_error
 from services.embed_service import error_embed, info_embed, success_embed, warning_embed
@@ -1084,7 +1086,7 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
                 if not channel_name:
                     continue
 
-                styled_name = _styled_name(ch_data, font)
+                styled_name = layout_name("text", _styled_name(ch_data, font))
                 channel = next((c for c in guild.text_channels if c.id in remaining and c.name in (channel_name, styled_name) and c.category and c.category.name == _styled_name(cat, schema.get("category_font") or schema.get("font") or schema.get("name_font") or schema.get("name_style"))), None)
                 if not channel:
                     continue
@@ -1102,7 +1104,7 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
                 )
 
                 try:
-                    await channel.send(msg)
+                    await channel.send(msg, allowed_mentions=discord.AllowedMentions.none())
                     sent += 1
                 except discord.HTTPException:
                     failed += 1
@@ -1364,7 +1366,7 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
             structure_built = True
             assign_logs: list[str] = []
             for role_data in schema.get("roles", []):
-                if "administrator" in role_data.get("permissions", []):
+                if _resolve_permissions(role_data.get("permissions", [])).administrator:
                     role = role_map.get(role_data.get("name", ""))
                     if role and isinstance(interaction.user, discord.Member) and can_assign_role(guild, role, actor=interaction.user):
                         try:
@@ -1381,18 +1383,25 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
             auto_role_name = schema.get("auto_assign")
             auto_role = role_map.get(auto_role_name) if auto_role_name else None
             if auto_role:
-                if not can_assign_role(guild, auto_role, actor=interaction.user, automated=True):
-                    raise ValueError("Automatic role is no longer safe to assign.")
+                spec = next(r for r in schema["roles"] if r["name"] == auto_role_name)
+                approved = _resolve_permissions(spec.get("permissions", []))
+
+                def current_role():
+                    role = guild.get_role(auto_role.id)
+                    if (not authorize() or role is None or role.permissions != approved
+                            or not can_assign_role(guild, role, actor=interaction.user, automated=True)):
+                        raise ValueError("Automatic role or assignment authority changed.")
+                    return role
+
                 assigned = 0
                 missed = 0
                 for member in guild.members:
                     if (member.bot or member.id == interaction.user.id
                             or await has_quarantine_record(self.bot, member)):
                         continue
-                    if not authorize() or not can_assign_role(guild, auto_role, actor=interaction.user, automated=True):
-                        raise ValueError("Assignment authority changed during the build.")
+                    role = current_role()
                     try:
-                        await member.add_roles(auto_role, reason="Confirmed server build - auto-assign")
+                        await member.add_roles(role, reason="Confirmed server build - auto-assign")
                         assigned += 1
                     except discord.HTTPException:
                         missed += 1

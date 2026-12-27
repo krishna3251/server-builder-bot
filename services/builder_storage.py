@@ -57,6 +57,8 @@ class BuilderDatabase:
             or not isinstance(record, dict) for key, record in records.items()
         ):
             raise ValueError("Invalid guild settings export.")
+        # Reject non-finite numbers and unencodable strings before the first insert.
+        json.dumps(records, ensure_ascii=False, allow_nan=False).encode("utf-8")
         existing = self.load()
         if any(key in existing and existing[key][0] != row for key, row in records.items()):
             raise ValueError("Conflicting destination. No existing records were replaced.")

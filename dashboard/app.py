@@ -56,15 +56,16 @@ class DiscordLogin:
 def simulate(snapshot, target, roles):
     """Simulate base permissions and role overwrites only, without member-specific data."""
     resources = {str(item["id"]): item for item in snapshot["resources"]}
-    if target not in resources or resources[target]["kind"] not in ("text", "voice", "forum", "stage"):
+    if target not in resources or resources[target]["kind"] not in ("text", "voice", "forum", "stage", "news"):
         raise HTTPException(400, "Unknown channel")
+    audio = resources[target]["kind"] in ("voice", "stage")
     value = snapshot["everyone_permissions"]
     for key in roles:
         if key not in resources or resources[key]["kind"] != "role":
             raise HTTPException(400, "Unknown role")
         value |= resources[key]["settings"]["permissions"]
     if discord.Permissions(value).administrator:
-        return {"view": True, "post": True, "connect": True}
+        return {"view": True, "post": True, "connect": audio}
     allow = deny = 0
     for source, grant, block in resources[target]["access"]:
         if source == snapshot["guild"]:
@@ -74,7 +75,7 @@ def simulate(snapshot, target, roles):
             deny |= block
     permissions = discord.Permissions((value & ~deny) | allow)
     return {"view": permissions.view_channel, "post": permissions.view_channel and permissions.send_messages,
-            "connect": permissions.view_channel and permissions.connect}
+            "connect": audio and permissions.view_channel and permissions.connect}
 
 
 def create_app(provider=None, directory=None):
@@ -206,9 +207,12 @@ def create_app(provider=None, directory=None):
                 raise HTTPException(413)
             data.extend(chunk)
         try:
-            return parse_plan(data.decode("utf-8"))
-        except ValueError as error:
-            raise HTTPException(400, str(error)[:300]) from None
+            plan = parse_plan(data.decode("utf-8"))
+            json.dumps(plan, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            return plan
+        except (ValueError, RecursionError) as error:
+            detail = str(error)[:300].encode("utf-8", errors="replace").decode()
+            raise HTTPException(400, detail) from None
 
     static = Path(__file__).parent / "dist"
     if static.is_dir():

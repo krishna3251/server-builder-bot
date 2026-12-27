@@ -51,3 +51,11 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
             self.store._transaction(self.store._claim, key, "inventory", now)
         with self.assertRaisesRegex(ValueError, "limit"):
             await Inspections(self.path).run(layout(50))
+
+    async def test_expired_job_needs_no_replacement_worker(self):
+        ident = self.store._transaction(self.store._claim, 7, "inventory", time.time() - 61)
+        with self.assertRaisesRegex(ValueError, "expired"):
+            self.store._transaction(self.store._finish, 7, ident, "complete", "{}")
+        job = (await Inspections(self.path).history(7))[0]
+        self.assertEqual(job["status"], "interrupted")
+        self.assertIsNone(job["result"])

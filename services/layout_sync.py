@@ -6,11 +6,8 @@ import json
 import time
 from dataclasses import dataclass
 
+from services.layout_names import normalize_keys, resource_key
 from services.server_diff import Snapshot, Status, compare
-
-
-def resource_key(kind, name, parent=None):
-    return json.dumps([kind, parent, name])
 
 
 def builder_settings(bot):
@@ -75,7 +72,8 @@ def supported_fields(schema, *, manager=False):
 
 def project(guild, schema, state, *, manager=False):
     """Only a recorded creation can authorize referring to an existing role in a new ACL."""
-    saved = state.get("resource_ids", {})
+    saved = normalize_keys(state.get("resource_ids", {}))
+    threads = normalize_keys(state.get("thread_specs", {}))
     report = compare(Snapshot.capture(guild), schema, manager=manager, saved_ids=saved)
     supported_fields(schema, manager=manager)
     for item in report.findings:
@@ -104,7 +102,7 @@ def project(guild, schema, state, *, manager=False):
             key = resource_key(channel.get("type", "text"), channel["name"], name)
             if matches[key].status == Status.CREATE:
                 children.append(channel)
-            elif channel.get("threads") and state.get("thread_specs", {}).get(key) != channel["threads"]:
+            elif channel.get("threads") and threads.get(key) != channel["threads"]:
                 raise ValueError("Thread history is uncertain. Review existing threads before continuing.")
         if parent.status == Status.KEEP:
             if not children:
@@ -132,9 +130,9 @@ def project(guild, schema, state, *, manager=False):
 
 
 def completed_state(state, schema, created, *, manager=False, cleanup=False):
-    ids = {} if cleanup else dict(state.get("resource_ids", {}))
+    ids = {} if cleanup else normalize_keys(state.get("resource_ids", {}))
     ids.update(created)
-    threads = {} if cleanup else dict(state.get("thread_specs", {}))
+    threads = {} if cleanup else normalize_keys(state.get("thread_specs", {}))
     for cat in schema.get("categories", []):
         for ch in cat.get("channels", []):
             key = resource_key(ch.get("type", "text"), ch["name"], cat["name"])
@@ -228,7 +226,7 @@ async def impact_report(interaction, approval, *, manager=False):
         if not manager:
             auto = approval.schema.get("auto_assign")
             for role in delta.schema["roles"]:
-                if "administrator" in role.get("permissions", []):
+                if "administrator" in map(str.lower, role.get("permissions", [])):
                     assignments[role["name"]] = [str(interaction.user.id)]
                     break
             if any(role["name"] == auto for role in delta.schema["roles"]):

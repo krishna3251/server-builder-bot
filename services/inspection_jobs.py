@@ -64,13 +64,17 @@ class Inspections:
 
     @staticmethod
     def _finish(db, guild, identifier, status, output):
+        now = time.time()
         cursor = db.execute("""UPDATE inspections SET status=?,result=?,changed=?
-            WHERE guild=? AND id=? AND status='running'""", (status, output, time.time(), guild, identifier))
+            WHERE guild=? AND id=? AND status='running' AND changed>=?""",
+                            (status, output, now, guild, identifier, now - 60))
         if cursor.rowcount != 1:
             raise ValueError("Inspection expired. Discarding stale result.")
 
     @staticmethod
     def _list(db, guild):
+        db.execute("UPDATE inspections SET status='interrupted' WHERE guild=? AND status='running' AND changed<?",
+                   (guild, time.time() - 60))
         return [{"id": ident, "plugin": name, "status": status, "updated": changed,
                  "result": json.loads(result) if result else None}
                 for ident, name, status, changed, result in db.execute(

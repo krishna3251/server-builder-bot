@@ -1,6 +1,6 @@
 # Offline roadmap and release gates
 
-These branches are review candidates. They do not change the deployed version.
+Merging the offline work is separate from deploying the bot.
 Use `python scripts/verify_roadmap.py --rounds 2` with the bot dependencies
 installed. The checker follows dependency order, fails on the first broken
 check, and repeats only successful rounds. Fix the cause and restart the
@@ -27,6 +27,16 @@ flowchart TD
     N --> O["Release decision pending"]
 ```
 
+## Repeat builds and drafts
+
+The builder lowercases text channel names and joins words with hyphens
+before comparison and creation. Earlier receipt keys are matched using
+the same rule. Conflicting keys stop the build for manual review.
+
+The dashboard keeps drafts in the current tab. If access expires, sign
+in in a separate tab and choose **Retry access** in the original one.
+Closing, reloading or changing servers discards the in-memory draft.
+
 ## How to review the stack
 
 Review #22 first, then #23, #24, #25, #26, #27 and the inspections change.
@@ -49,8 +59,8 @@ feature branch.
 Run `/server_history action:inspect` to count layout objects, managed roles
 and repeated names. Use `action:jobs` for the last 20 jobs on that server.
 The local SQLite ledger allows one active inspection per server and a
-shared budget of 20 recent jobs in ten seconds. A new claim after 60
-seconds marks an abandoned job interrupted. Late results are rejected.
+shared budget of 20 recent jobs in ten seconds. After 60 seconds a history read or a new
+claim marks an abandoned job interrupted. Late results are rejected.
 A failed job never replays a server write.
 
 To register an inspector, pass a mapping of trusted names to callables to

@@ -56,3 +56,10 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
             self.source.write_text(bad)
             with self.assertRaises(ValueError):
                 self.db.migrate(self.source, apply=True)
+
+    async def test_bad_late_record_is_rejected_before_any_write(self):
+        self.source.write_text('{"10":{}, "20":{"limit":NaN}}')
+        for apply in (False, True):
+            with self.assertRaises(ValueError):
+                self.db.migrate(self.source, apply=apply)
+            self.assertEqual(self.db.load(), {})

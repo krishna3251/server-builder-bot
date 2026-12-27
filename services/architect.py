@@ -29,7 +29,8 @@ async def propose(guild, actor, prompt, use_ai=False):
         raise ValueError("Use 3–800 characters for a layout request.")
     if use_ai:
         schema, source, warnings = await intelligence_planner.plan_request(guild, actor, brief)
-    else:
+    if not use_ai or source != "AI_PLANNER":
+        # A failed provider must not turn a single-channel brief into a whole server.
         lower = brief.casefold()
         channel = re.fullmatch(r"(?:ek )?(?:(voice|text) )?channel ([\w-]{1,80}) (?:banao|bana do)", lower)
         english = re.fullmatch(r"(?:make|create|add) (?:a )?(?:(voice|text) )?channel ([\w-]{1,80})", lower)
@@ -46,7 +47,8 @@ async def propose(guild, actor, prompt, use_ai=False):
             if not topic:
                 raise ValueError("Try 'channel scrims banao', 'create voice channel lounge' or 'Valorant server'.")
             schema = catalog_plan({"valorant": "esports", "padhai": "study"}.get(topic, topic))
-        source, warnings = "LOCAL", []
+        source = "LOCAL"
+        warnings = ["AI unavailable. Review the offline draft."] if use_ai else []
     checked = schema_validator.parse_and_validate(schema)
     if schema_validator.check_security(checked):
         warnings.append("Elevated grants removed. Check the proposed roles.")
