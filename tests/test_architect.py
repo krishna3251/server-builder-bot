@@ -62,3 +62,46 @@ class ArchitectTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(draft, (await propose(None, None, "create channel scrims"))[0])
             with self.assertRaises(ValueError):
                 await propose(None, SimpleNamespace(id=1), "unclear brief", True)
+
+    async def test_offline_planner_keeps_named_category_and_channel(self):
+        with patch("services.ai_service.get_ai_response", side_effect=TimeoutError):
+            for brief, category, room in [
+                ("create category named Events", "events", "general"),
+                ("add voice channel called Team Lounge", "CHANNELS", "team-lounge"),
+            ]:
+                with self.subTest(brief=brief):
+                    draft, source, warnings = await propose(None, SimpleNamespace(id=1), brief, True)
+                    self.assertEqual(source, "RULE_BASED")
+                    self.assertTrue(warnings)
+                    self.assertEqual(len(draft["categories"]), 1)
+                    cat = draft["categories"][0]
+                    self.assertEqual(cat["name"], category)
+                    self.assertEqual([ch["name"] for ch in cat["channels"]], [room])
+
+    async def test_offline_template_is_explicit_and_reduced(self):
+        with patch("services.ai_service.get_ai_response", side_effect=TimeoutError):
+            actor = SimpleNamespace(id=1)
+            draft, source, warnings = await propose(None, actor, "setup a gaming server", True)
+            self.assertEqual(source, "TEMPLATE_PRESET")
+            self.assertTrue(warnings)
+            self.assertFalse(schema_validator.check_security(draft))
+            self.assertNotIn("auto_assign", draft)
+            professional, _, _ = await propose(None, actor, "setup a professional server", True)
+            self.assertEqual(professional, (await propose(None, actor, "business server"))[0])
+            for brief in ["analyze my server", "change channel settings", "create channel named gaming-server lobby"]:
+                with self.subTest(brief=brief), self.assertRaises(ValueError):
+                    await propose(None, actor, brief, True)
+
+    async def test_offline_channel_preserves_posting_and_visibility_limits(self):
+        with patch("services.ai_service.get_ai_response", side_effect=TimeoutError):
+            for name, denied in [("announcements", "send_messages"), ("mod-chat", "view_channel")]:
+                draft, _, _ = await propose(None, SimpleNamespace(id=1), f"create channel {name}", True)
+                rule = draft["categories"][0]["permission_overwrites"][0]
+                self.assertEqual(rule["role"], "@everyone")
+                self.assertIn(denied, rule["deny"])
+
+    async def test_channel_intent_beats_template_keywords(self):
+        with patch("services.ai_service.get_ai_response", side_effect=TimeoutError):
+            draft, source, _ = await propose(None, SimpleNamespace(id=1), "create channel gaming-server", True)
+            self.assertEqual(source, "LOCAL")
+            self.assertEqual(draft, (await propose(None, None, "create channel gaming-server"))[0])
