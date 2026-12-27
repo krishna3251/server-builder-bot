@@ -7,12 +7,14 @@ from asyncio import TimeoutError
 from utils.interactions import acknowledged, respond, defer_response
 
 import json
+from services.layout_sync import Approval, builder_settings, project
 import logging
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
+from services.permission_service import can_assign_role
 from services.quarantine_service import QuarantineService, has_quarantine_record
 from server_builder_plans import MAX_PLAN_BYTES
 from services.template_service import parse_plan, generate_plan
@@ -225,20 +227,16 @@ class PresetSelect(discord.ui.Select):
             )
 
         title = next((option.label for option in self.options if option.value == self.values[0]), "Server")
-        preview = view.cog._schema_preview_embed(
-            schema,
-            title=f"🧩 {title} preview",
-            description="Review the proposed layout before building. Existing channels and roles will be kept.",
-        )
         confirm_view = CustomBuildConfirmView(
             view.cog,
             schema,
+            guild=interaction.guild,
             owner_id=view.owner_id,
             command_channel_id=view.command_channel_id,
             build_label=title,
         )
         view.stop()
-        await interaction.response.edit_message(embed=preview, view=confirm_view)
+        await interaction.response.edit_message(embed=confirm_view.review_embed(), view=confirm_view)
         confirm_view.message = interaction.message
 
 
@@ -314,19 +312,15 @@ class CustomSchemaModal(SafeModal):
                 ephemeral=True,
             )
 
-        preview = self.cog._schema_preview_embed(
-            schema,
-            title="🧱 Custom server preview",
-            description="Review the schema before creating anything. Existing resources will be kept.",
-        )
         view = CustomBuildConfirmView(
             self.cog,
             schema,
+            guild=interaction.guild,
             owner_id=interaction.user.id,
             command_channel_id=self.command_channel_id,
             build_label=self.build_label,
         )
-        await respond(interaction, embed=preview, view=view, ephemeral=True)
+        await respond(interaction, embed=view.review_embed(), view=view, ephemeral=True)
         try:
             view.message = await interaction.original_response()
         except discord.HTTPException:
@@ -366,19 +360,15 @@ class AIThemeModal(SafeModal):
         except (ValueError, TimeoutError) as exc:
             return await interaction.edit_original_response(embed=error_embed("AI draft unavailable", str(exc) or "AI timed out. Try again."))
 
-        preview = self.cog._schema_preview_embed(
-            schema,
-            title="✨ AI server preview",
-            description=f"Generated for {theme}. Nothing has been created yet.",
-        )
         view = CustomBuildConfirmView(
             self.cog,
             schema,
+            guild=interaction.guild,
             owner_id=interaction.user.id,
             command_channel_id=self.command_channel_id,
             build_label=f"AI build · {theme[:50]}",
         )
-        message = await interaction.edit_original_response(embed=preview, view=view)
+        message = await interaction.edit_original_response(embed=view.review_embed(), view=view)
         view.message = message
 
 
@@ -413,6 +403,7 @@ class CustomBuildConfirmView(SafeView):
         clean_existing: bool = False,
         build_label: str = "Server build",
         delegate_check=None,
+        guild: discord.Guild,
     ) -> None:
         super().__init__(timeout=120)
         self.cog = cog
@@ -421,6 +412,21 @@ class CustomBuildConfirmView(SafeView):
         self.command_channel_id = command_channel_id
         self.clean_existing = clean_existing
         self.delegate_check = delegate_check
+        self.settings = builder_settings(cog.bot)
+        state = self.settings.get(guild.id)
+        self.approval = Approval.capture(guild, schema, state, owner_id, cleanup=clean_existing)
+        self.summary = ""
+        if not clean_existing:
+            try:
+                delta = project(guild, schema, state)
+                self.summary = f"Keep {delta.kept} · {delta.count} additions or rename. No existing role assignments."
+                if schema.get("auto_assign") and any(
+                    r["name"] == schema["auto_assign"] for r in delta.schema["roles"]
+                ):
+                    self.summary += " New member role goes to eligible humans except requester and quarantined users."
+            except ValueError as error:
+                self.summary = f"Blocked — {error}"[:800]
+                self.confirm.disabled = True
         self.started = False
         self.section = "overview"
         self.detail_page = 0
@@ -460,6 +466,8 @@ class CustomBuildConfirmView(SafeView):
             if not entries:
                 embed.description += "\nNo entries in this section."
             embed.set_footer(text=f"{self.section.title()} • Page {self.detail_page + 1}/{self.detail_page_count} • Export JSON for the complete plan")
+        if self.summary and self.section == "overview":
+            embed.description += "\n" + self.summary
         if self.clean_existing:
             embed.description += "\n⚠️ **Cleanup enabled: existing channels and eligible roles will be deleted.**"
         return embed
@@ -479,7 +487,7 @@ class CustomBuildConfirmView(SafeView):
     def _may_confirm(self, interaction: discord.Interaction) -> bool:
         guild = interaction.guild
         return bool(
-            guild and interaction.user.id == self.owner_id and (
+            guild and guild.id == self.approval.snapshot.guild_id and interaction.user.id == self.owner_id and (
                 interaction.user.guild_permissions.administrator
                 or (self.delegate_check and not self.clean_existing
                     and self.delegate_check(guild, interaction.user, self.schema))
@@ -493,7 +501,7 @@ class CustomBuildConfirmView(SafeView):
                 ephemeral=True,
             )
             return False
-        if self.started:
+        if self.started or self.is_finished():
             await respond(interaction, "This build has already started.", ephemeral=True)
             return False
         if not self._may_confirm(interaction):
@@ -509,12 +517,15 @@ class CustomBuildConfirmView(SafeView):
         row=1,
     )
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        if self.started:
+        if self.started or self.is_finished():
             return await respond(interaction, "This build has already started.", ephemeral=True)
         if not self._may_confirm(interaction):
             return await respond(interaction, "You no longer have permission to confirm this build.", ephemeral=True)
         try:
-            preflight_build(interaction.guild, self.schema, clean_existing=self.clean_existing)
+            state = self.settings.get(interaction.guild.id)
+            self.approval.verify(interaction.guild, self.schema, state, interaction.user.id, self.clean_existing)
+            delta = None if self.clean_existing else project(interaction.guild, self.schema, state)
+            preflight_build(interaction.guild, self.schema, clean_existing=self.clean_existing, delta=delta)
         except ValueError as exc:
             return await respond(interaction, embed=error_embed("Build needs attention", str(exc)), ephemeral=True)
         self.started = True
@@ -531,6 +542,7 @@ class CustomBuildConfirmView(SafeView):
             clean_existing=self.clean_existing,
             safe_channel_id=self.command_channel_id,
             build_label=self.build_label,
+            approval=self.approval, authorize=lambda: self._may_confirm(interaction),
         )
         self.stop()
 
@@ -542,6 +554,9 @@ class CustomBuildConfirmView(SafeView):
         row=1,
     )
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if self.started or self.is_finished() or not self._may_confirm(interaction):
+            return
+        self.stop()
         for child in self.children:
             child.disabled = True
         await interaction.response.edit_message(
@@ -959,7 +974,7 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
         if privileged:
             em.add_field(name="Administrator roles", value=", ".join(privileged)[:1000], inline=False)
         if schema.get("auto_assign"):
-            em.add_field(name="Member role assignment", value=f"Assign **{schema['auto_assign']}** to existing human members after building."[:1000], inline=False)
+            em.add_field(name="Member role assignment", value=f"Only assign **{schema['auto_assign']}** if newly created."[:1000], inline=False)
         em.set_footer(text="Confirm to build • Cancel to leave the server unchanged")
         return em
 
@@ -1022,6 +1037,9 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
         sent = 0
         failed = 0
 
+        if not created_channel_ids:
+            return 0, 0
+        remaining = set(created_channel_ids)
         font = schema.get("channel_font") or schema.get("font") or schema.get("name_font") or schema.get("name_style")
         for cat in schema.get("categories", []):
             for ch_data in cat.get("channels", []):
@@ -1033,10 +1051,10 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
                     continue
 
                 styled_name = _styled_name(ch_data, font)
-                channel = next((c for c in guild.text_channels if c.id in created_channel_ids and c.name in (channel_name, styled_name)), None)
+                channel = next((c for c in guild.text_channels if c.id in remaining and c.name in (channel_name, styled_name) and c.category and c.category.name == _styled_name(cat, schema.get("category_font") or schema.get("font") or schema.get("name_font") or schema.get("name_style"))), None)
                 if not channel:
-                    failed += 1
                     continue
+                remaining.remove(channel.id)
 
                 if not channel.permissions_for(guild.me).send_messages:
                     failed += 1
@@ -1055,7 +1073,7 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
                 except discord.HTTPException:
                     failed += 1
 
-        return sent, failed
+        return sent, failed + len(remaining)
 
     def _build_server_summary_lines(self, guild: discord.Guild) -> list[str]:
         lines: list[str] = []
@@ -1107,11 +1125,15 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
         interaction: discord.Interaction,
         template: app_commands.Choice[str],
         clean_existing: bool = False,
+        least_privilege: bool = True,
     ) -> None:
         if not interaction.guild:
             return
 
         schema = TEMPLATES.get(template.value)
+        if schema and least_privilege:
+            from services.layout_sync import reduced_permissions
+            schema = reduced_permissions(schema)
         if not schema:
             return await respond(interaction,
                 embed=error_embed("Template not found", "Choose one of the available presets and retry."),
@@ -1125,19 +1147,16 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
                 ephemeral=True,
             )
 
-        preview = self._schema_preview_embed(schema, title=f"🧩 {template.name} preview", description="Step 2 of 3 · Review this preset with the menu below.")
-        if clean_existing:
-            preview.colour = discord.Colour(0xED4245)
-            preview.description += "\n⚠️ **Cleanup enabled. Existing channels and eligible roles will be deleted. Deleted messages cannot be restored.**"
         view = CustomBuildConfirmView(
             self,
             schema,
+            guild=interaction.guild,
             owner_id=interaction.user.id,
             command_channel_id=self._safe_command_channel_id(interaction),
             clean_existing=clean_existing,
             build_label=f"{template.name} preset",
         )
-        await respond(interaction, embed=preview, view=view, ephemeral=True)
+        await respond(interaction, embed=view.review_embed(), view=view, ephemeral=True)
         try:
             view.message = await interaction.original_response()
         except discord.HTTPException:
@@ -1252,19 +1271,16 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
                 embed=error_embed("Invalid Server Plan", str(exc)),
             )
 
-        preview = self._schema_preview_embed(schema, title="🛠️ Custom server preview", description="Step 2 of 3 · Review your roles, channels, and permissions below.")
-        if clean_existing:
-            preview.colour = discord.Colour(0xED4245)
-            preview.description += "\n⚠️ **Cleanup enabled. Existing channels and eligible roles will be deleted. Deleted messages cannot be restored.**"
         view = CustomBuildConfirmView(
             self,
             schema,
+            guild=interaction.guild,
             owner_id=interaction.user.id,
             command_channel_id=self._safe_command_channel_id(interaction),
             clean_existing=clean_existing,
             build_label="Custom build",
         )
-        await interaction.edit_original_response(embed=preview, view=view)
+        await interaction.edit_original_response(embed=view.review_embed(), view=view)
         try:
             view.message = await interaction.original_response()
         except discord.HTTPException:
@@ -1278,6 +1294,7 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
         *,
         clean_existing: bool,
         safe_channel_id: int,
+        approval: Approval, authorize,
         build_label: str = "Server build",
         progress_msg: discord.Message | None = None,
     ) -> None:
@@ -1310,21 +1327,16 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
                 guild, schema, progress_msg,
                 created_channel_ids=created_channel_ids,
                 clean_existing=clean_existing, safe_channel_id=safe_channel_id,
+                settings=builder_settings(self.bot), approval=approval, authorize=authorize,
+                actor_id=interaction.user.id,
                 quarantine=journal if isinstance(journal, QuarantineService) else None,
             )
             structure_built = True
             assign_logs: list[str] = []
-            tools = self.bot.get_cog("Builder Tools")
-            if tools:
-                try:
-                    await tools.settings.update(guild.id, last_build=schema)
-                except OSError:
-                    log.warning("Could not save the completed build plan for guild %s", guild.id)
-
             for role_data in schema.get("roles", []):
                 if "administrator" in role_data.get("permissions", []):
                     role = role_map.get(role_data.get("name", ""))
-                    if role and isinstance(interaction.user, discord.Member):
+                    if role and isinstance(interaction.user, discord.Member) and can_assign_role(guild, role, actor=interaction.user):
                         try:
                             await interaction.user.add_roles(role, reason="Confirmed server build - owner role")
                             assign_logs.append(f"Assigned **{role.name}** to {interaction.user.mention}")
@@ -1335,7 +1347,10 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
             auto_role_name = schema.get("auto_assign")
             auto_role = role_map.get(auto_role_name) if auto_role_name else None
             if auto_role:
+                if not can_assign_role(guild, auto_role, actor=interaction.user, automated=True):
+                    raise ValueError("Automatic role is no longer safe to assign.")
                 assigned = 0
+                missed = 0
                 for member in guild.members:
                     if (member.bot or member.id == interaction.user.id
                             or await has_quarantine_record(self.bot, member)):
@@ -1344,7 +1359,9 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
                         await member.add_roles(auto_role, reason="Confirmed server build - auto-assign")
                         assigned += 1
                     except discord.HTTPException:
-                        continue
+                        missed += 1
+                if missed:
+                    assign_logs.append(f"Partial assignment: {missed} members could not receive the new role.")
                 if assigned:
                     assign_logs.append(f"Assigned **{auto_role.name}** to **{assigned}** existing members")
 
@@ -1361,9 +1378,9 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
                 result = result[:3900] + "\n…"
             em = success_embed(f"{build_label} complete", result)
             em.add_field(name="Created roles", value=str(len(role_map)), inline=True)
-            em.add_field(name="Categories", value=str(len(schema.get("categories", []))), inline=True)
+            em.add_field(name="Plan categories", value=str(len(schema.get("categories", []))), inline=True)
             em.add_field(
-                name="Channels",
+                name="Plan channels",
                 value=str(sum(len(cat.get("channels", [])) for cat in schema.get("categories", []))),
                 inline=True,
             )
@@ -1414,11 +1431,11 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
     # \u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550
     @app_commands.command(
         name="generate_server",
-        description="Generate a server template with an optional review and confirmation step.",
+        description="Generate a private draft for mandatory review before building.",
     )
     @app_commands.describe(
         theme="Describe the server theme (e.g., 'gaming community', 'study group')",
-        preview="Show a preview and require confirmation before building",
+        preview="Deprecated. All drafts now require private review.",
     )
     @app_commands.checks.has_permissions(administrator=True)
     @acknowledged(ephemeral=True)
@@ -1428,7 +1445,7 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
     ) -> None:
         if not interaction.guild:
             return
-        await defer_response(interaction, thinking=True, ephemeral=preview)
+        await defer_response(interaction, thinking=True, ephemeral=True)
 
         from cogs.ai import _rate_limited
         if _rate_limited(interaction.user.id):
@@ -1438,27 +1455,16 @@ class ServerBuilderCog(commands.Cog, name="Server Builder"):
         except (ValueError, TimeoutError) as exc:
             return await interaction.edit_original_response(embed=error_embed("AI draft unavailable", str(exc) or "AI timed out. Try again."))
 
-        if preview:
-            em = self._schema_preview_embed(schema, title="✨ AI server preview", description="Step 2 of 3 · Review the generated plan before creating anything.")
-            view = CustomBuildConfirmView(
-                self,
-                schema,
-                owner_id=interaction.user.id,
-                command_channel_id=self._safe_command_channel_id(interaction),
-                build_label=f"AI build · {theme[:50]}",
-            )
-            message = await interaction.edit_original_response(embed=em, view=view)
-            view.message = message
-            return
-
-        progress_em = info_embed("🧱 Building server", "Starting the build…")
-        progress_msg = await interaction.edit_original_response(embed=progress_em)
-
-        await self._execute_custom_build(
-            interaction, schema, clean_existing=False,
-            safe_channel_id=self._safe_command_channel_id(interaction),
-            build_label="AI server build", progress_msg=progress_msg,
+        view = CustomBuildConfirmView(
+            self,
+            schema,
+            guild=interaction.guild,
+            owner_id=interaction.user.id,
+            command_channel_id=self._safe_command_channel_id(interaction),
+            build_label=f"AI build · {theme[:50]}",
         )
+        message = await interaction.edit_original_response(embed=view.review_embed(), view=view)
+        view.message = message
 
 
 async def setup(bot: commands.Bot) -> None:

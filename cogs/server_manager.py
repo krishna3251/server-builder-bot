@@ -18,6 +18,7 @@ from core.models import Action, ActionType, BuildPlan, RiskLevel
 from core.result import format_preview_embed, format_result_embed
 from core.risk import assess_plan_risk
 from engines.builder.planner import builder_planner
+from services.layout_sync import builder_settings
 from engines.guild.analyzer import ServerAnalysisReport, SuggestedFix, server_analyzer
 from engines.guild.category_engine import CategoryEngine
 from engines.guild.channel_engine import ChannelEngine
@@ -617,6 +618,7 @@ class ServerBuilderWizardView(ManagerView):
                 self.guild, interaction.user, schema,
                 operation_name=f"Template: {self.selected_template.title()}",
                 selected_modules=self.selected_modules,
+                state=builder_settings(interaction.client).get(self.guild.id),
             )
         except ValidationError as error:
             return await safe_send(interaction, str(error), ephemeral=True)
@@ -660,6 +662,7 @@ class ManagerPlanModal(discord.ui.Modal, title="Describe a server layout"):
                 self.guild, interaction.user, str(self.prompt.value),
             )
             plan = builder_planner.create_plan_from_schema(self.guild, interaction.user, schema,
+                                                           state=builder_settings(interaction.client).get(self.guild.id),
                                                            operation_name="Server layout")
             plan.warnings.extend(warnings)
             embed = format_preview_embed(plan)

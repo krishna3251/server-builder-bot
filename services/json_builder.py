@@ -140,6 +140,7 @@ async def _build_server_unlocked(
     schema: dict[str, Any],
     progress_msg: discord.Message | None = None,
     created_channel_ids: set[int] | None = None,
+    *, delta=None, created=None,
 ) -> tuple[list[str], dict[str, discord.Role]]:
     """Build roles, categories, and channels in *guild* from *schema*.
 
@@ -147,6 +148,9 @@ async def _build_server_unlocked(
     and *role_map* maps role-name \u2192 created :class:`discord.Role`.
     Raises on fatal errors after rolling-back partially created objects.
     """
+    from services.layout_sync import resource_key
+    if created is None:
+        created = {}
     created_roles: list[discord.Role] = []
     created_channels: list[discord.abc.GuildChannel] = []
     logs: list[str] = []
@@ -165,7 +169,7 @@ async def _build_server_unlocked(
             logs.append(f"Renamed server to **{schema['server_name']}**")
 
         # ── Create roles ─────────────────────────────────────────────────────
-        role_map: dict[str, discord.Role] = {}
+        role_map = dict(delta.roles) if delta else {}
         for role_data in schema.get("roles", []):
             perms = _resolve_permissions(role_data.get("permissions", []))
             colour = _parse_colour(role_data.get("color"))
@@ -177,6 +181,7 @@ async def _build_server_unlocked(
                 permissions=perms,
             )
             created_roles.append(role)
+            created[resource_key("role", role_data["name"])] = role.id
             role_map[role_data["name"]] = role
             logs.append(f"Created role: **{role.name}**")
             progress.advance()
@@ -200,14 +205,18 @@ async def _build_server_unlocked(
             if guild.me is not None:
                 overwrites[guild.me] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True, manage_channels=True)
             global_font = schema.get("font") or schema.get("name_font") or schema.get("name_style")
-            category = await guild.create_category(
-                name=_styled_name(cat_data, schema.get("category_font") or global_font), overwrites=overwrites,
-            )
-            created_channels.append(category)
-            logs.append(f"Created category: **{cat_data['name']}**")
-            progress.advance()
-            if progress_msg:
-                await _update_progress(progress_msg, progress)
+            category = delta.categories.get(cat_data["name"]) if delta else None
+            if category is None:
+                category = await guild.create_category(
+                    name=_styled_name(cat_data, schema.get("category_font") or global_font), overwrites=overwrites,
+                )
+                created_channels.append(category)
+                logs.append(f"Created category: **{cat_data['name']}**")
+                progress.advance()
+                if progress_msg:
+                    await _update_progress(progress_msg, progress)
+
+                created[resource_key("category", cat_data["name"])] = category.id
 
             for ch_data in cat_data.get("channels", []):
                 # ── Per-channel permission overwrites ────────────────────────
@@ -230,6 +239,7 @@ async def _build_server_unlocked(
 
                 ch_type = ch_data.get("type", "text").lower()
                 channel_name = _styled_name(ch_data, schema.get("channel_font") or global_font)
+                key = resource_key(ch_type, ch_data["name"], cat_data["name"])
                 if ch_type == "voice":
                     # Clamp bitrate to guild's max (96000 for unboosted servers)
                     max_bitrate = guild.bitrate_limit
@@ -244,6 +254,7 @@ async def _build_server_unlocked(
                         kwargs["overwrites"] = ch_overwrites
                     vc = await guild.create_voice_channel(**kwargs)
                     created_channels.append(vc)
+                    created[key] = vc.id
                     perm_note = f" (perms: {', '.join(o.get('role','') for o in ch_data.get('permission_overwrites', []))})" if ch_overwrites else ""
                     logs.append(f"Created voice channel: **{ch_data['name']}**{perm_note}")
                 else:
@@ -258,6 +269,7 @@ async def _build_server_unlocked(
                         kwargs["overwrites"] = ch_overwrites
                     tc = await guild.create_text_channel(**kwargs)
                     created_channels.append(tc)
+                    created[key] = tc.id
                     if created_channel_ids is not None:
                         created_channel_ids.add(tc.id)
                     perm_note = f" (perms: {', '.join(o.get('role','') for o in ch_data.get('permission_overwrites', []))})" if ch_overwrites else ""
@@ -297,12 +309,14 @@ async def _build_server_unlocked(
                 pass
         raise
 
-    return logs, role_map
+    return logs, {name: role for name, role in role_map.items() if role in created_roles}
 
 
-def preflight_build(guild: discord.Guild, schema: dict, *, clean_existing: bool = False) -> None:
+def preflight_build(guild: discord.Guild, schema: dict, *, clean_existing: bool = False, delta=None) -> None:
     """Check permissions and remaining server capacity before cleanup starts."""
     _validate_schema(schema)
+    if delta is not None:
+        schema = delta.schema
     me = guild.me
     if me is None:
         raise ValueError("The bot's server membership could not be resolved.")
@@ -319,7 +333,7 @@ def preflight_build(guild: discord.Guild, schema: dict, *, clean_existing: bool 
         if requested.value & ~me.guild_permissions.value and not me.guild_permissions.administrator:
             raise ValueError(f"Bot cannot grant all permissions requested by role {role['name']}.")
     channels = len(schema.get("categories", [])) + sum(len(c.get("channels", [])) for c in schema.get("categories", []))
-    existing_channels = 1 if clean_existing else len(guild.channels)
+    existing_channels = 1 if clean_existing else len(guild.channels) - (len(delta.categories) if delta else 0)
     existing_roles = sum(r.is_default() or r.managed or r >= me.top_role for r in guild.roles) if clean_existing else len(guild.roles)
     if existing_channels + channels > 500 or existing_roles + len(schema.get("roles", [])) > 250:
         raise ValueError("This plan exceeds the server's channel or role capacity.")
@@ -334,16 +348,35 @@ async def build_server(
     safe_channel_id: int | None = None,
     created_channel_ids: set[int] | None = None,
     quarantine=None,
+    settings=None,
+    approval=None,
+    authorize=None,
+    actor_id=None,
 ) -> tuple[list[str], dict[str, discord.Role]]:
     """Validate, reserve this server, then perform cleanup and creation."""
-    lock = quarantine.lock if clean_existing and quarantine is not None else nullcontext()
+    lock = quarantine.lock if quarantine is not None else nullcontext()
     async with build_session(guild.id), lock:
+        from services.layout_sync import project, completed_state, check_quarantine
+        state = settings.get(guild.id) if settings else {}
+        if approval:
+            approval.verify(guild, schema, settings.get(guild.id) if settings else state, actor_id, clean_existing)
+        if authorize and not authorize():
+            raise ValueError("Permission changed. Start a new preview.")
+        delta = None
+        if not clean_existing:
+            delta = project(guild, schema, state)
+            await check_quarantine(quarantine, guild, actor_id, delta)
+            if not delta.count:
+                return ["Already matches. No server changes."], {}
         if clean_existing and quarantine is not None:
-            state = await quarantine.load()
-            settings = state.get(str(guild.id), {})
-            if settings.get('configured') or settings.get('members') or settings.get('pending_creations'):
+            protected = (await quarantine.load()).get(str(guild.id), {})
+            if protected.get('configured') or protected.get('members') or protected.get('pending_creations'):
                 raise ValueError('Destructive rebuild is unavailable while quarantine resources are configured. Use a build without cleanup.')
-        preflight_build(guild, schema, clean_existing=clean_existing)
+        preflight_build(guild, schema, clean_existing=clean_existing, delta=delta)
+        if approval:
+            approval.verify(guild, schema, settings.get(guild.id) if settings else state, actor_id, clean_existing)
+        if authorize and not authorize():
+            raise ValueError("Permission changed. Start a new preview.")
         cleanup_logs = []
         if clean_existing:
             if safe_channel_id is None or guild.get_channel(safe_channel_id) is None:
@@ -355,7 +388,12 @@ async def build_server(
                 if not (role.is_default() or role.managed or role >= guild.me.top_role):
                     await role.delete(reason="Confirmed server builder cleanup")
             cleanup_logs.append("Removed existing channels and eligible roles as confirmed.")
-        logs, role_map = await _build_server_unlocked(guild, schema, progress_msg, created_channel_ids)
+        created = {}
+        logs, role_map = await _build_server_unlocked(
+            guild, delta.schema if delta else schema, progress_msg, created_channel_ids,
+            delta=delta, created=created)
+        if settings:
+            await settings.update(guild.id, **completed_state(state, schema, created, cleanup=clean_existing))
         return cleanup_logs + logs, role_map
 
 

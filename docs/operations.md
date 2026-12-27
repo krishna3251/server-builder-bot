@@ -75,9 +75,18 @@ usually have no saved resource IDs, so name matches are suggestions only.
 
 This is an advisory snapshot of cached roles, categories and channels. It
 does not check thread history, effective access for each member, capacity
-or execution permissions. There is no Apply button. Existing build commands
-can still create duplicates, assign roles or delete unrelated content when
-cleanup is enabled. A matching report does not make a rebuild safe.
+or execution permissions. There is no Apply button. Confirmation runs the comparison again. Additive builds create missing
+resources, skip matches, and block conflicts or changes to existing settings.
+Only recorded role IDs can be used for new channel access. A rename needs
+confirmation. Existing roles never trigger assignments. Changes to thread
+requests on existing channels require manual review.
+
+Use `/setup_server least_privilege:true` (default) to omit elevated grants.
+The full preset option can give Administrator (all access), management and
+moderation powers (edit settings or remove members), audit access and mass
+mentions. Export and inspect role permissions and channel overrides first.
+AI drafts always require private confirmation, even with `preview:false`.
+Cleanup is destructive and bypasses additive reuse.
 
 ## Operations and validation
 

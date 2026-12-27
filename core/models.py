@@ -88,6 +88,10 @@ class BuildPlan:
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    # Ephemeral confirmation data must never enter the audit serialization.
+    approval: Any = field(default=None, repr=False)
+    approved_actions: list = field(default_factory=list, repr=False)
+
     def total_actions(self) -> int:
         return len(self.actions)
 

@@ -19,6 +19,9 @@ from engines.guild.channel_engine import ChannelEngine
 from engines.guild.permission_engine import permission_engine
 from engines.guild.role_engine import RoleEngine
 from services.json_builder import build_session
+from services.layout_sync import builder_settings, check_quarantine, completed_state, project, resource_key
+from services.quarantine_service import QuarantineService
+from contextlib import nullcontext
 
 log = logging.getLogger("core.engine")
 
@@ -122,14 +125,53 @@ class DamuEngine:
             )
         try:
             async with build_session(context.guild.id):
-                return await self._execute(plan, context)
+                if not plan.approval:
+                    return await self._execute(plan, context)
+                guild = context.guild
+                client = context.interaction.client if context.interaction else None
+                settings = builder_settings(client) if client else None
+                quarantine = getattr(client.get_cog("Security"), "quarantine_service", None) if client else None
+                if not isinstance(quarantine, QuarantineService):
+                    quarantine = None
+                async with quarantine.lock if quarantine else nullcontext():
+                    state = settings.get(guild.id) if settings else {}
+                    schema = plan.metadata["schema"]
+                    plan.approval.verify(guild, schema, state, context.user.id)
+                    delta = project(guild, schema, state, manager=True)
+                    await check_quarantine(quarantine, guild, context.user.id, delta)
+                    plan.approval.verify(guild, schema, state, context.user.id)
+                    if (not context.user.guild_permissions.administrator or
+                            plan.approved_actions != [a.to_dict() for a in plan.actions]):
+                        raise ValueError("The plan changed. Request a fresh preview.")
+                    if not plan.actions:
+                        return EngineResult.ok(plan.operation, "Already matches. No server changes.")
+                    result = await self._execute(plan, context, delta.roles)
+                    if result.success and settings:
+                        created = {}
+                        for action in plan.actions:
+                            if action.created_resource_id is None:
+                                continue
+                            params = action.parameters
+                            kind = {ActionType.CREATE_ROLE: "role", ActionType.CREATE_CATEGORY: "category"}.get(
+                                action.type, params.get("type", "text"))
+                            parent = params.get("category_target")
+                            if params.get("category_id"):
+                                parent = next(n for n, cat in delta.categories.items() if cat.id == params["category_id"])
+                            created[resource_key(kind, action.target, parent)] = action.created_resource_id
+                        await settings.update(guild.id, **completed_state(state, schema, created, manager=True))
+                    return result
+        except ValueError as error:
+            return EngineResult.fail(plan.operation, str(error)[:1500], error_code="STALE_PLAN")
+        except OSError:
+            return EngineResult.fail(plan.operation, "Storage failed. Inspect the server before retrying.",
+                                     error_code="STORAGE_FAILED")
         except RuntimeError:
             return EngineResult.fail(
                 plan.operation, "Another build is running or the plan could not finish.",
                 error_code="BUILD_UNAVAILABLE", build_id=plan.build_id,
             )
 
-    async def _execute(self, plan: BuildPlan, context: ExecutionContext) -> EngineResult:
+    async def _execute(self, plan: BuildPlan, context: ExecutionContext, existing_roles=None) -> EngineResult:
         valid, errors = await self.validate(plan, context)
         if not valid:
             return EngineResult.fail(plan.operation, "\n".join(errors), error_code="VALIDATION_FAILED", build_id=plan.build_id)
@@ -138,7 +180,7 @@ class DamuEngine:
         log_event("build_started", guild_id=guild.id, user_id=context.user.id, build_id=plan.build_id, operation=plan.operation)
         channel_engine, category_engine, role_engine = ChannelEngine(), CategoryEngine(), RoleEngine()
         categories: dict[str, discord.CategoryChannel] = {}
-        roles: dict[str, discord.Role] = {}
+        roles: dict[str, discord.Role] = dict(existing_roles or {})
         created: list[tuple[Action, discord.abc.GuildChannel | discord.Role]] = []
 
         try:

@@ -106,7 +106,7 @@ class JsonReferenceView(SafeView):
         cog = interaction.client.get_cog('Server Builder')
         if cog is None:
             return await respond(interaction, 'Server builder is unavailable. Check /diagnostics.', ephemeral=True)
-        view = CustomBuildConfirmView(cog, self.schema, owner_id=interaction.user.id, command_channel_id=cog._safe_command_channel_id(interaction))
+        view = CustomBuildConfirmView(cog, self.schema, guild=interaction.guild, owner_id=interaction.user.id, command_channel_id=cog._safe_command_channel_id(interaction))
         await respond(interaction, embed=view.review_embed(), view=view, ephemeral=True)
         view.message = await interaction.original_response()
 

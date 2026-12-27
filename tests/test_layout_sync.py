@@ -1,0 +1,128 @@
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import discord
+
+from cogs.server_builder import TEMPLATES
+from core.context import ExecutionContext
+from core.engine import DamuEngine
+from engines.builder.planner import builder_planner
+from engines.builder.schema import schema_validator
+from services.guild_settings import GuildSettings
+from services.json_builder import build_server
+from services.layout_sync import Approval, reduced_permissions
+from test_command_workflows import FakeInteraction
+from test_server_diff import fake_guild, minimal
+
+
+class SyncTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.settings = GuildSettings(str(Path(folder.name) / "settings.json"))
+        self.guild = fake_guild()
+        self.guild.get_channel.side_effect = lambda key: next((c for c in self.guild.channels if c.id == key), None)
+        self.guild.get_role.side_effect = lambda key: next((r for r in self.guild.roles if r.id == key), None)
+        self.actor = SimpleNamespace(id=1, guild_permissions=discord.Permissions.all())
+        self.plan = minimal()
+
+    async def test_restart_replay_and_add_only_missing_child(self):
+        await build_server(self.guild, self.plan, settings=self.settings)
+        settings = GuildSettings(self.settings.filename)
+        await settings.load()
+        self.assertEqual(len(settings.get(10)["resource_ids"]), 4)
+        self.guild.reset_mock()
+        with patch.object(settings, "update", new_callable=AsyncMock) as write:
+            await build_server(self.guild, self.plan, settings=settings)
+            write.assert_not_awaited()
+        self.guild.create_role.assert_not_awaited()
+        self.guild.create_category.assert_not_awaited()
+        self.guild.create_text_channel.assert_not_awaited()
+        self.plan["categories"][0]["channels"].append({"name": "extra"})
+        await build_server(self.guild, self.plan, settings=settings)
+        self.guild.create_text_channel.assert_awaited_once()
+        self.assertIs(self.guild.create_text_channel.await_args.kwargs["category"], self.guild.channels[0])
+        self.guild.create_category.assert_not_awaited()
+
+    async def test_conflicts_and_unauthorized_access_block_before_writes(self):
+        await build_server(self.guild, self.plan)
+        self.guild.reset_mock()
+        self.plan["categories"].append({"name": "Private", "permission_overwrites": [
+            {"role": "Member", "allow": ["view_channel"]}]})
+        with self.assertRaisesRegex(ValueError, "unverified"):
+            await build_server(self.guild, self.plan)
+        self.guild.roles[0].managed = True
+        with self.assertRaisesRegex(ValueError, "manages"):
+            await build_server(self.guild, self.plan)
+        self.guild.create_category.assert_not_awaited()
+
+    async def test_expiry_actor_schema_live_drift_and_permission_loss(self):
+        approval = Approval.capture(self.guild, self.plan, {}, 1)
+        for key in ("actor", "schema", "expired", "live", "revoked"):
+            schema = dict(self.plan, server_name="Changed") if key == "schema" else self.plan
+            self.guild.name = "Changed" if key == "live" else "My Community"
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                await build_server(self.guild, schema, actor_id=2 if key == "actor" else 1,
+                                   approval=Approval.capture(self.guild, schema, {}, 1, timeout=-1)
+                                   if key == "expired" else approval, authorize=lambda: key != "revoked")
+        self.guild.edit.assert_not_awaited()
+        self.guild.create_role.assert_not_awaited()
+
+    async def test_concurrent_change_and_cancellation_release_lock(self):
+        entered = asyncio.Event()
+
+        async def wait(**kwargs):
+            entered.set()
+            await asyncio.Event().wait()
+
+        self.guild.create_role.side_effect = wait
+        task = asyncio.create_task(build_server(self.guild, self.plan))
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        with self.assertRaises(RuntimeError):
+            await build_server(self.guild, self.plan)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        await build_server(self.guild, {"categories": [{"name": "After"}]})
+        self.guild.create_category.assert_awaited_once()
+
+    async def test_manager_noop_and_tampered_action(self):
+        schema = {"roles": [{"name": "Example"}]}
+        ctx = ExecutionContext(self.guild, self.actor)
+        engine = DamuEngine()
+        plan = builder_planner.create_plan_from_schema(self.guild, self.actor, schema)
+        plan.actions[0].parameters["name"] = "Other"
+        self.assertFalse((await engine.execute(plan, ctx, confirmed=True)).success)
+        self.guild.create_role.assert_not_awaited()
+        for count in (1, 0):
+            plan = builder_planner.create_plan_from_schema(self.guild, self.actor, schema)
+            self.assertEqual(len(plan.actions), count)
+            self.assertTrue((await engine.execute(plan, ctx, confirmed=True)).success)
+        self.guild.create_role.assert_awaited_once()
+
+    async def test_ai_false_remains_private_and_never_executes(self):
+        from cogs.server_builder import ServerBuilderCog
+        interaction = FakeInteraction()
+        interaction.guild = self.guild
+        interaction.channel_id = 23
+        interaction.channel = SimpleNamespace(id=23)
+        cog = ServerBuilderCog(SimpleNamespace(get_cog=lambda _: SimpleNamespace(settings=self.settings)))
+        with patch("cogs.ai._rate_limited", return_value=False), patch(
+                "cogs.server_builder.generate_plan", return_value=self.plan), patch.object(
+                cog, "_execute_custom_build", new_callable=AsyncMock) as execute:
+            await cog.generate_server.callback(cog, interaction, theme="Community", preview=False)
+            interaction.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+            view = interaction.edit_original_response.await_args.kwargs["view"]
+            self.assertFalse(view.confirm.disabled)
+            view.stop()
+            execute.assert_not_awaited()
+
+    async def test_reduced_presets_remove_grants_without_mutating_originals(self):
+        for schema in TEMPLATES.values():
+            reduced = reduced_permissions(schema)
+            self.assertEqual(schema_validator.check_security(reduced), [])
+            self.assertTrue(schema_validator.check_security(schema))
